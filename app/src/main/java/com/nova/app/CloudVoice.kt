@@ -251,6 +251,9 @@ object VoiceEngine {
     fun speakBlocking(ctx: Context, text: String, timeoutMs: Long = 20_000L) {
         if (text.isBlank()) return
         if (CloudVoice.speak(ctx, text, timeoutMs + 15_000L)) return
+        if (Net.online(ctx) && Keys.active(ctx).isNotEmpty()) {
+            if (GeminiVoiceSynth.playTextBlocking(ctx, text, Personas.effectiveVoice(ctx), timeoutMs + 5_000L)) return
+        }
         val latch = CountDownLatch(1)
         var t: android.speech.tts.TextToSpeech? = null
         t = android.speech.tts.TextToSpeech(ctx.applicationContext) { st ->

@@ -24,6 +24,8 @@ object WallpaperWidgets {
     private fun c(hex: String) = Color.parseColor(hex)
 
     val ALL: List<WallWidget> = listOf(
+        WallWidget("w3d_crimson", "3D Crimson Plasma", "3D Glass", c("#FF3B5C"), c("#120309"), c("#0B1E42"), 9),
+        WallWidget("w3d_holo", "3D Cyber Hologram", "3D Glass", c("#00E5FF"), c("#050918"), c("#160E36"), 10),
         WallWidget("h1", "Matrix Terminal", "Cyber", c("#00FF9C"), c("#021008"), c("#042615"), 0),
         WallWidget("h2", "Cyber Circuit", "Cyber", c("#28BEFF"), c("#020814"), c("#061E3A"), 1),
         WallWidget("h3", "Red Alert", "Cyber", c("#FF3B56"), c("#120206"), c("#2A050E"), 2),

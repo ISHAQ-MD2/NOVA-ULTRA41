@@ -51,6 +51,54 @@ object Net {
         } catch (_: Exception) { true }
     }
 
+    @Volatile private var lastLatencyMs = 0L
+    @Volatile private var lastSlowAt = 0L
+    @Volatile private var slowHits = 0
+
+    fun recordLatency(ms: Long) {
+        lastLatencyMs = ms
+        if (ms > 3500L) markSlowEvent()
+    }
+
+    fun markSlowEvent() {
+        val now = System.currentTimeMillis()
+        if (now - lastSlowAt > 90_000L) slowHits = 0
+        slowHits++
+        lastSlowAt = now
+    }
+
+    fun clearSlowEvents() {
+        slowHits = 0
+        lastLatencyMs = 0L
+    }
+
+    fun isSlow(ctx: Context): Boolean {
+        val now = System.currentTimeMillis()
+        if (slowHits >= 2 && now - lastSlowAt < 90_000L) return true
+        if (lastLatencyMs > 4500L && now - lastSlowAt < 60_000L) return true
+        return try {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+            val downKbps = caps.linkDownstreamBandwidthKbps
+            val upKbps = caps.linkUpstreamBandwidthKbps
+            (downKbps in 1..1200) || (upKbps in 1..350)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun speedLabel(ctx: Context): String {
+        if (!online(ctx)) return "Offline"
+        return try {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val down = caps?.linkDownstreamBandwidthKbps ?: 0
+            if (isSlow(ctx)) "Slow (${if (down > 0) "$down kbps" else "high latency"})" else "Good"
+        } catch (_: Exception) {
+            if (isSlow(ctx)) "Slow" else "Good"
+        }
+    }
+
     /** Insaan ko samajh aane wala error. */
     fun friendly(ctx: Context, raw: String): String {
         val r = raw.lowercase()

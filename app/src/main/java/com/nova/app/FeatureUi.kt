@@ -20,6 +20,16 @@ object FeatureUi {
     }
 
     fun items(ctx: Activity, status: TextView, h: Handler, refresh: () -> Unit): List<SItem> = listOf(
+        SItem("bolt", "NOVA 17 Live Agents & API Keys", {
+            val list = NovaAgents.snapshot(ctx)
+            val wk = list.count { it.status == NovaAgents.Status.WORKING }
+            "17 Agents (${wk} working) • Zip Fixer, GitHub, Termux #17, Bug Scan, Keys"
+        }, null, { ctx.startActivity(Intent(ctx, AgentsActivity::class.java)) }),
+
+        SItem("chat", "WhatsApp Web (In-Browser Login)", {
+            "Open web.whatsapp.com inside NOVA Browser (Desktop mode + persistent session)"
+        }, null, { NovaBrowser.openWhatsAppWebUi(ctx) }),
+
         SItem("grid", "NOVA Command Hub (All 98 Modules)", {
             "Quran/Qibla, Song Analyzer, Voice Studio, Finance, Cleaner, SOS & Toggles"
         }, null, { ctx.startActivity(Intent(ctx, NovaHubActivity::class.java)) }),
@@ -33,9 +43,23 @@ object FeatureUi {
             ctx.recreate()
         }),
 
-        SItem("bolt", "Charging Countdown Animation", {
-            "Reverse ETA countdown & 1%-per-cycle charge sync"
-        }, { flag(ctx, "feat_charging_anim", false) }, { flip(ctx, "feat_charging_anim", false, refresh) }),
+        SItem("bolt", "Lock-Screen Charging Animation", {
+            "Reverse ETA countdown & 0-100 cycle percentage animation on plug-in"
+        }, { flag(ctx, "feat_charging_anim", true) }, { flip(ctx, "feat_charging_anim", true, refresh) }),
+
+        SItem("person", "NOVA Private Contacts (Skip 5000+)", {
+            val cnt = NovaContacts.all(ctx).size
+            val mode = if (NovaContacts.onlyNovaContacts(ctx)) "ONLY NOVA list ON" else "All phone contacts ON"
+            "$cnt saved • $mode"
+        }, null, { ctx.startActivity(Intent(ctx, ProfileActivity::class.java)) }),
+
+        SItem("call", "AI Call Assistant & Auto-Answer", {
+            val count = CallAssistant.rules(ctx).size
+            val waOk = if (CallAssistant.isNotificationListenerEnabled(ctx)) "WA Listener ON" else "Setup WA Listener"
+            "$count incoming rule(s) • $waOk"
+        }, { flag(ctx, "feat_call_assistant", true) }, {
+            callRulesDialog(ctx, status, refresh)
+        }),
 
         SItem("lock", "Device Admin Lock (Removable)", {
             if (SystemSecurityTools.isDeviceAdminActive(ctx)) "ACTIVE — tap to deactivate & remove" else "OFF (optional lock policy)"
@@ -148,6 +172,11 @@ object FeatureUi {
             if (Keys.hasSecond(ctx)) "Configured ✅" else "Optional fallback on quota 429"
         }, null, { secondKeyDialog(ctx, status, refresh) }),
 
+        SItem("bolt", "17 Agent API Keys (Har Agent ki apni Key)", {
+            val c = Keys.customAgentCount(ctx)
+            "$c Own Key • ${NovaAgents.ALL.size - c} Auto (NOVA Main Key)"
+        }, null, { ctx.startActivity(Intent(ctx, AgentKeysActivity::class.java)) }),
+
         SItem("download", "Clipboard link watcher", { "Detect copied TikTok/Instagram/MP4/HLS links" },
             { prefs(ctx).getBoolean("clipwatch", true) },
             { prefs(ctx).edit().putBoolean("clipwatch", !prefs(ctx).getBoolean("clipwatch", true)).apply(); ClipWatch.autoStart(ctx); refresh() })
@@ -254,5 +283,103 @@ object FeatureUi {
                 if (k.isNotEmpty()) { Keys.saveSecond(ctx, k); status.text = "2nd API key saved" }
                 refresh()
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    fun callRulesDialog(ctx: Activity, status: TextView?, refresh: () -> Unit) {
+        val enabled = flag(ctx, "feat_call_assistant", true)
+        val autoAll = CallAssistant.isAutoAnswerAll(ctx)
+        val waOk = CallAssistant.isNotificationListenerEnabled(ctx)
+        val simOk = ctx.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            ctx.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val rules = CallAssistant.rules(ctx)
+        val summary = buildString {
+            append("AI Call Assistant: ").append(if (enabled) "ON" else "OFF").append("\n")
+            append("Auto-Answer ALL Calls: ").append(if (autoAll) "ON (Ask & Cancel)" else "OFF (Rules only)").append("\n")
+            append("Voice Engine: ").append(Personas.effectiveVoice(ctx)).append(" (Real Online Gemini Voice)\n")
+            append("SIM Auto-Answer: ").append(if (simOk) "Ready" else "Allow in Setup").append("\n")
+            append("WhatsApp Auto-Answer: ").append(if (waOk) "Ready" else "Enable Notification Access").append("\n")
+            append("Note: Audio plays via speakerphone + mic.\n\n")
+            if (rules.isEmpty()) {
+                append("No custom rules set.\nTurn ON 'Auto-Answer ALL' or say: \"Jo bhi call aaye us se poochna kya kaam hai phir cancel kar dena\".")
+            } else {
+                append("Active Rules:\n")
+                rules.forEachIndexed { idx, r ->
+                    append("${idx + 1}. [${r.target}] (${r.channel}, ${r.mode}): \"${r.speakText}\"\n")
+                }
+            }
+        }
+        val b = AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("AI Call Assistant & Screening")
+            .setMessage(summary)
+            .setPositiveButton("Add Rule") { _, _ ->
+                addCallRuleDialog(ctx, status, refresh)
+            }
+            .setNeutralButton(if (autoAll) "Auto-All: OFF" else "Auto-All: ON") { _, _ ->
+                CallAssistant.setAutoAnswerAll(ctx, !autoAll)
+                if (!autoAll) prefs(ctx).edit().putBoolean("feat_call_assistant", true).apply()
+                status?.text = if (!autoAll) "Auto-Answer ALL Calls ON" else "Auto-Answer ALL Calls OFF"
+                refresh()
+            }
+        if (!waOk || !simOk) {
+            b.setNegativeButton("Setup Permissions") { _, _ ->
+                ctx.startActivity(Intent(ctx, SetupActivity::class.java))
+            }
+        } else if (rules.isNotEmpty()) {
+            b.setNegativeButton("Clear Rules") { _, _ ->
+                status?.text = CallAssistant.removeRule(ctx, "all")
+                refresh()
+            }
+        } else {
+            b.setNegativeButton(if (enabled) "Disable" else "Enable") { _, _ ->
+                prefs(ctx).edit().putBoolean("feat_call_assistant", !enabled).apply()
+                status?.text = if (!enabled) "AI Call Assistant ON" else "AI Call Assistant OFF"
+                refresh()
+            }
+        }
+        b.show()
+    }
+
+    private fun addCallRuleDialog(ctx: Activity, status: TextView?, refresh: () -> Unit) {
+        val d = ctx.resources.displayMetrics.density
+        val pad = (16 * d).toInt()
+        val layout = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val targetBox = EditText(ctx).apply {
+            hint = "Caller name/number or * for all (e.g. Sajid or *)"
+            setSingleLine()
+        }
+        val channelSpinner = android.widget.Spinner(ctx).apply {
+            adapter = android.widget.ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, arrayOf("any", "sim", "whatsapp"))
+        }
+        val modeSpinner = android.widget.Spinner(ctx).apply {
+            adapter = android.widget.ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, arrayOf("ask_and_hangup", "speak_and_hangup", "decline_and_message"))
+        }
+        val speechBox = EditText(ctx).apply {
+            hint = "What NOVA should say (leave blank for default 'kya kaam hai?')"
+        }
+        layout.addView(targetBox)
+        layout.addView(channelSpinner)
+        layout.addView(modeSpinner)
+        layout.addView(speechBox)
+
+        AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("New Incoming Call Rule")
+            .setView(layout)
+            .setPositiveButton("Save Rule") { _, _ ->
+                val who = targetBox.text.toString().trim().ifEmpty { "*" }
+                val channel = channelSpinner.selectedItem?.toString() ?: "any"
+                val mode = modeSpinner.selectedItem?.toString() ?: "ask_and_hangup"
+                val speech = speechBox.text.toString().trim()
+                val digits = who.filter { it.isDigit() }
+                val rule = CallAssistant.addOrUpdateRule(ctx, who, digits, channel, mode, speech, hangupAfter = true, onceOnly = false)
+                status?.text = "Call rule saved for ${rule.target}"
+                refresh()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 }

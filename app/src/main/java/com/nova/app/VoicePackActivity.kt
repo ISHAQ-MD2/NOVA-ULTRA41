@@ -70,7 +70,7 @@ class VoicePackActivity : Activity() {
         root.addView(bar)
 
         statusTv = TextView(this).apply {
-            text = "Offline voices stored in filesDir/voices (5 Female, 1 Male)"
+            text = "Online = Real Gemini Human Voice • Below packs = Offline fallback only"
             textSize = 12f; setTextColor(Color.parseColor("#9BA8BD"))
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
@@ -87,6 +87,35 @@ class VoicePackActivity : Activity() {
 
     private fun render() {
         listCol.removeAllViews()
+        val activeOnline = Personas.effectiveVoice(this)
+        val onlineCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#18223A"))
+                setStroke(dp(2), accent)
+            }
+            addView(TextView(this@VoicePackActivity).apply {
+                text = "Real Online Human Voice: $activeOnline"
+                textSize = 15.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(accent)
+            })
+            addView(TextView(this@VoicePackActivity).apply {
+                text = "Used automatically for Live Chat, Outgoing/Incoming Calls & WhatsApp Voice Notes (Girl: Aoede, Kore, Leda, Zephyr • Boy: Fenrir, Puck, Charon, Orus)."
+                textSize = 12f; setTextColor(Color.parseColor("#C7D2E5"))
+                setPadding(0, dp(4), 0, dp(10))
+            })
+            addView(TextView(this@VoicePackActivity).apply {
+                text = "Change & Test Online Voice →"
+                textSize = 13f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+                minHeight = dp(48); setPadding(dp(14), dp(10), dp(14), dp(10))
+                setTextColor(Color.BLACK)
+                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(accent) }
+                setOnClickListener { startActivity(Intent(this@VoicePackActivity, PersonaActivity::class.java)) }
+            })
+        }
+        listCol.addView(onlineCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
         val selected = VoiceEngine.selectedId(this)
         val voices = VoiceEngine.all(this)
         for (v in voices) {

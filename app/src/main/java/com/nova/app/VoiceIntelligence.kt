@@ -280,7 +280,7 @@ object VoiceIntelligence {
         val idx = stepIndex.coerceIn(0, 2)
         val f = File(ctx.filesDir, "voice_profiles/sample_${idx + 1}.wav").apply { parentFile?.mkdirs() }
         val m = recordWithNoiseSuppression(ctx, f, 2600L) ?: return false to "Microphone permission required"
-        if (m.rmsDb < -46.0) return false to "Voice too quiet — speak 'Hey Nova, wake up' clearly"
+        if (m.rmsDb < -46.0) return false to "Voice too quiet — speak clearly into the mic"
         val prefs = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE)
         prefs.edit()
             .putString("vb_sample_$idx", m.spectrumBands.joinToString(","))

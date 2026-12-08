@@ -418,6 +418,7 @@ class BrowserActivity : Activity() {
         val prefs = getSharedPreferences("nova", Context.MODE_PRIVATE)
         val floatOn = prefs.getBoolean("nb_float", false)
         val items = arrayOf(
+            "💬 Open WhatsApp Web (Desktop)",
             "➕ New Tab",
             "🕵 New Incognito Tab",
             "🗂 Tabs (${NovaBrowser.tabs.size})",
@@ -448,48 +449,55 @@ class BrowserActivity : Activity() {
         )
         dlg().setTitle("NOVA Browser").setItems(items) { _, i ->
             when (i) {
-                0 -> NovaBrowser.newTab(NovaBrowser.home(), true, false)
-                1 -> { NovaBrowser.newTab(NovaBrowser.home(), true, true); toast("Incognito tab opened") }
-                2 -> tabsDialog()
-                3 -> NovaBrowser.nav("home")
-                4 -> NovaBrowser.openViewSource()
-                5 -> openReadingMode()
-                6 -> if (t != null && t.url.startsWith("http")) {
+                0 -> {
+                    val waTab = NovaBrowser.newTab(null, true, false)
+                    waTab.desktop = true
+                    NovaBrowser.setDesktop(waTab, true)
+                    NovaBrowser.userGo(NovaBrowser.WA_WEB_URL)
+                    toast("WhatsApp Web opened (Desktop mode)")
+                }
+                1 -> NovaBrowser.newTab(NovaBrowser.home(), true, false)
+                2 -> { NovaBrowser.newTab(NovaBrowser.home(), true, true); toast("Incognito tab opened") }
+                3 -> tabsDialog()
+                4 -> NovaBrowser.nav("home")
+                5 -> NovaBrowser.openViewSource()
+                6 -> openReadingMode()
+                7 -> if (t != null && t.url.startsWith("http")) {
                     NovaRepo.saveReadingItem(this, t.title, t.url)
                     toast("Saved to Reading List")
                 }
-                7 -> readingAndBookmarksDialog()
-                8 -> if (t != null) { NovaBrowser.addBookmark(t.title, t.url); toast("Bookmarked") }
-                9 -> listDialog("History", NovaBrowser.history(), true)
-                10 -> startActivity(Intent(this, DownloadsActivity::class.java))
-                11 -> sniffedVideosDialog()
-                12 -> toggleFindBar(true)
-                13 -> { NovaBrowser.setAdBlock(!NovaBrowser.adBlockEnabled()); toast("AdBlock ${if (NovaBrowser.adBlockEnabled()) "ON" else "OFF"}") }
-                14 -> togglePrivacyVpn()
-                15 -> { NovaBrowser.setNightMode(!NovaBrowser.nightMode()); toast("Night Mode ${if (NovaBrowser.nightMode()) "ON" else "OFF"}") }
-                16 -> zoomDialog()
-                17 -> if (t != null) NovaBrowser.setDesktop(t, !t.desktop)
-                18 -> passwordsDialog()
-                19 -> enterPip()
-                20 -> {
+                8 -> readingAndBookmarksDialog()
+                9 -> if (t != null) { NovaBrowser.addBookmark(t.title, t.url); toast("Bookmarked") }
+                10 -> listDialog("History", NovaBrowser.history(), true)
+                11 -> startActivity(Intent(this, DownloadsActivity::class.java))
+                12 -> sniffedVideosDialog()
+                13 -> toggleFindBar(true)
+                14 -> { NovaBrowser.setAdBlock(!NovaBrowser.adBlockEnabled()); toast("AdBlock ${if (NovaBrowser.adBlockEnabled()) "ON" else "OFF"}") }
+                15 -> togglePrivacyVpn()
+                16 -> { NovaBrowser.setNightMode(!NovaBrowser.nightMode()); toast("Night Mode ${if (NovaBrowser.nightMode()) "ON" else "OFF"}") }
+                17 -> zoomDialog()
+                18 -> if (t != null) NovaBrowser.setDesktop(t, !t.desktop)
+                19 -> passwordsDialog()
+                20 -> enterPip()
+                21 -> {
                     val msg = NovaBrowser.setFloatPref(this, !floatOn)
                     toast(msg)
                     if (!floatOn && NovaBrowser.overlayOk()) finish()
                 }
-                21 -> profileDialog()
-                22 -> if (t != null) copy(t.url)
-                23 -> {
+                22 -> profileDialog()
+                23 -> if (t != null) copy(t.url)
+                24 -> {
                     val u = t?.url?.takeIf { it.isNotBlank() && it != BrowserScripts.HOME_URL && !t.isViewSource } ?: "https://www.google.com"
                     ChromeBridge.openInChrome(this, u)
                 }
-                24 -> {
+                25 -> {
                     val u = t?.sniffedVideos?.firstOrNull() ?: t?.url ?: ""
                     if (u.startsWith("http")) openExternalPlayer(u) else toast("No media URL found")
                 }
-                25 -> dlg().setMessage("Clear all saved logins, cookies, passwords, and history?")
+                26 -> dlg().setMessage("Clear all saved logins, cookies, passwords, and history?")
                     .setPositiveButton("Clear") { _, _ -> NovaBrowser.clearAllData(); toast("Browser data cleared") }
                     .setNegativeButton("Cancel", null).show()
-                26 -> { NovaBrowser.window("close"); finish() }
+                27 -> { NovaBrowser.window("close"); finish() }
             }
         }.setNegativeButton("Close", null).show()
     }

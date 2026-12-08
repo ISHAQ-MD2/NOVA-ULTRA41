@@ -498,7 +498,7 @@ class VoiceBiometricsActivity : Activity() {
                 val layer = android.graphics.drawable.LayerDrawable(arrayOf(
                     GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        setColor(Color.WHITE)
+                        setColor(Color.parseColor("#10172B"))
                         setStroke(dp(2), SunsetColors.CORAL)
                     },
                     GradientDrawable().apply {

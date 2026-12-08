@@ -103,7 +103,7 @@ object SunsetSettingsUi {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(SunsetColors.GREEN_FG)
-                    setStroke(dp(ctx, 2), Color.WHITE)
+                    setStroke(dp(ctx, 2), Color.parseColor("#0B1224"))
                 }
             }, FrameLayout.LayoutParams(dp(ctx, 12), dp(ctx, 12), Gravity.BOTTOM or Gravity.END))
         }
@@ -154,18 +154,27 @@ object SunsetSettingsUi {
         val personaBadge = SunsetUiHelper.badge(
             ctx,
             persona.title.uppercase(),
-            Color.WHITE,
-            SunsetColors.CORAL
-        ).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dp(ctx, 99).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(ctx, 1), Color.parseColor("#E5D5CD"))
-            }
-        }
+            SunsetColors.BLUE_BG,
+            SunsetColors.BLUE_FG
+        )
         badgeRow.addView(enrollBadge, lp(-2, -2).apply { rightMargin = dp(ctx, 8) })
         badgeRow.addView(personaBadge, lp(-2, -2))
         profCard.addView(badgeRow)
+
+        val savedContactsCount = NovaContacts.all(ctx).size
+        val onlyNovaOn = NovaContacts.onlyNovaContacts(ctx)
+        val openContactsBtn = Button(ctx).apply {
+            text = "👤 NOVA Private Contacts ($savedContactsCount) — Add / Edit Number"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            minimumHeight = dp(ctx, 48)
+            background = SunsetUiHelper.gradientPill(ctx, 20)
+            contentDescription = "Open NOVA Private Contacts to add, edit, or delete numbers"
+            setOnClickListener { ctx.startActivity(Intent(ctx, ProfileActivity::class.java)) }
+        }
+        profCard.addView(openContactsBtn, lp(-1, dp(ctx, 48)).apply { topMargin = dp(ctx, 12) })
         root.addView(profCard, lp(-1, -2).apply { bottomMargin = dp(ctx, 20) })
 
         // ==================== Section 1: VOICE & NEURAL INTELLIGENCE ====================
@@ -216,6 +225,26 @@ object SunsetSettingsUi {
             prefs.edit().putBoolean("feat_auto_reply", checked).apply()
             cb.onRefreshAll()
         })
+        addDivider(ctx, sec1)
+        val callRulesCount = CallAssistant.rules(ctx).size
+        val callAssistOn = prefs.getBoolean("feat_call_assistant", true)
+        sec1.addView(navRow(
+            ctx, "call", "AI Call Assistant & Screening",
+            if (callAssistOn) "$callRulesCount rule(s) • SIM & WhatsApp auto-answer" else "Off • tap to enable or add call rules",
+            badgeText = if (callAssistOn) "ON" else "OFF",
+            badgeGreen = callAssistOn
+        ) {
+            FeatureUi.callRulesDialog(ctx, null) { cb.onRefreshAll() }
+        })
+        addDivider(ctx, sec1)
+        sec1.addView(navRow(
+            ctx, "person", "NOVA Private Contacts (Add Number)",
+            "$savedContactsCount saved • 5000+ phonebook skip: ${if (onlyNovaOn) "ON" else "OFF"}",
+            badgeText = if (onlyNovaOn) "PRIVATE" else "ALL",
+            badgeGreen = onlyNovaOn
+        ) {
+            ctx.startActivity(Intent(ctx, ProfileActivity::class.java))
+        })
         root.addView(sec1, lp(-1, -2).apply { bottomMargin = dp(ctx, 20) })
 
         // ==================== Section 2: SYSTEM & DATA ENGINE ====================
@@ -225,6 +254,24 @@ object SunsetSettingsUi {
             background = SunsetUiHelper.glassCard(ctx, 22)
         }
         val activeModel = (prefs.getString("model", "") ?: "").ifBlank { LiveClient.MODELS.first() }
+        val agentsSnap = NovaAgents.snapshot(ctx)
+        val workingCnt = agentsSnap.count { it.status == NovaAgents.Status.WORKING }
+        sec2.addView(navRow(
+            ctx, "bolt", "NOVA 17 Live Agents & API Keys",
+            "Main, Code, Zip Fixer, GitHub, Termux #17, Bug Audit • $workingCnt Working",
+            badgeText = if (workingCnt > 0) "$workingCnt WORK" else "17 FREE",
+            badgeGreen = true
+        ) {
+            ctx.startActivity(Intent(ctx, AgentsActivity::class.java))
+        })
+        addDivider(ctx, sec2)
+        sec2.addView(navRow(
+            ctx, "chat", "WhatsApp Web (In-Browser Login)",
+            "Login web.whatsapp.com inside NOVA Browser with desktop session"
+        ) {
+            NovaBrowser.openWhatsAppWebUi(ctx)
+        })
+        addDivider(ctx, sec2)
         sec2.addView(navRow(
             ctx, "bolt", "Nova Live API & Model",
             "$activeModel • Live WebSocket"
@@ -315,7 +362,7 @@ object SunsetSettingsUi {
         addDivider(ctx, sec4)
         sec4.addView(navRow(
             ctx, "lock", "Privacy & Data Shield",
-            "Screen Lock PIN, File Vault & Backup Manager"
+            "Screen Lock PIN / Password, File Vault & Backup Manager"
         ) {
             cb.onOpenPrivacyShield()
         })
@@ -392,17 +439,7 @@ object SunsetSettingsUi {
             contentDescription = title
             setOnClickListener { onClick() }
         }
-        val iconCircle = FrameLayout(ctx).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(ctx, 1), Color.parseColor("#ECDCD3"))
-            }
-            addView(IconView(ctx).apply {
-                icon = iconName
-                tint = SunsetColors.CORAL
-            }, FrameLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18), Gravity.CENTER))
-        }
+        val iconCircle = SunsetUiHelper.iconGlassCircle(ctx, iconName, SunsetColors.TEXT_PRIMARY)
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(ctx, 14), 0, dp(ctx, 8), 0)
@@ -453,17 +490,7 @@ object SunsetSettingsUi {
             setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
             contentDescription = title
         }
-        val iconCircle = FrameLayout(ctx).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(ctx, 1), Color.parseColor("#ECDCD3"))
-            }
-            addView(IconView(ctx).apply {
-                icon = iconName
-                tint = SunsetColors.CORAL
-            }, FrameLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18), Gravity.CENTER))
-        }
+        val iconCircle = SunsetUiHelper.iconGlassCircle(ctx, iconName, SunsetColors.TEXT_PRIMARY)
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(ctx, 14), 0, dp(ctx, 8), 0)
@@ -567,11 +594,11 @@ object SunsetSettingsUi {
     private fun showOrbAndThemeDialog(ctx: Activity, cb: Callbacks) {
         val prefs = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE)
         val opts = arrayOf(
-            "Orb: Sunset Coral (Default)",
-            "Orb: Ocean Blue",
-            "Orb: Neural Violet",
-            "Orb: Emerald Mint",
-            "Open Wallpaper Widgets & Custom Gallery"
+            "3D Orb: Crimson Sapphire Plasma (Default)",
+            "3D Orb: Cyber Hologram Cyan-Violet",
+            "3D Orb: Neon Magenta-Violet",
+            "3D Orb: Emerald Cyber Mint",
+            "Open 3D Live Wallpapers & Gallery"
         )
         AlertDialog.Builder(ctx)
             .setTitle("Theme & 3D Orb Colors")

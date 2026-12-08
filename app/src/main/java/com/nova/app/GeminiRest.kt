@@ -57,15 +57,20 @@ object GeminiRest {
     }
 
     /** body mein systemInstruction / contents / tools do; "model" khud lag jata hai. */
-    fun post(ctx: Context, body: JSONObject): Result {
-        var key = Keys.active(ctx)
-        if (key.isEmpty()) return Result(false, "API key nahi mili - Setup mein daalo")
+    fun post(ctx: Context, body: JSONObject, overrideKey: String = ""): Result {
+        val keyPool = if (overrideKey.trim().isNotEmpty()) {
+            (listOf(overrideKey.trim()) + Keys.allShared(ctx)).distinct().ifEmpty { listOf(overrideKey.trim()) }
+        } else {
+            Keys.activePool(ctx)
+        }
+        if (keyPool.isEmpty()) return Result(false, "API key nahi mili - Setup mein daalo")
+        var keyIdx = 0
+        var key = keyPool[0]
         val list = candidates(ctx)
         val tried = HashSet<String>()
         var discovered = false
         var i = 0
         var lastErr = ""
-        var rotated = false
         while (i < list.size) {
             val model = list[i++]
             if (!tried.add(model)) continue
@@ -89,7 +94,14 @@ object GeminiRest {
             }
             if (prefs(ctx).getString("rest_ok", "") == model) prefs(ctx).edit().remove("rest_ok").apply()
             lastErr = "API error $code ($model): ${txt.take(160)}"
-            if ((code == 429 || code == 403) && !rotated) { rotated = true; val alt = Keys.rotate(ctx); if (alt != null && alt != key) { key = alt; tried.remove(model); i-- } }
+            val badKey = code == 429 || code == 403 || (code == 400 && txt.contains("API_KEY", true))
+            if (badKey && keyIdx + 1 < keyPool.size) {
+                keyIdx++
+                key = keyPool[keyIdx]
+                tried.remove(model)
+                i--
+                continue
+            }
             if (modelGone(code, txt) || code == 429 || code == 503 || code == 500) {
                 if (i >= list.size && !discovered) {
                     discovered = true

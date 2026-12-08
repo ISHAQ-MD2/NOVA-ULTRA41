@@ -116,11 +116,12 @@ class MainActivity : Activity() {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = SunsetColors.PEACH_BOTTOM
+        window.navigationBarColor = Color.parseColor("#080D1B")
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
 
         prefs = getSharedPreferences("nova", MODE_PRIVATE)
+        prefs.edit().putBoolean("wake", false).putBoolean("college", false).apply()
         I18n.applyDirection(this)
         Memory.init(this); ChatLog.init(this); ClipStore.start(this); TaskStore.purgeExpired(this); Prayer.scheduleNext(this)
         Thread { try { Memory.pruneChat(applicationContext, 3) } catch (_: Exception) {} }.start()
@@ -159,7 +160,7 @@ class MainActivity : Activity() {
         }, FrameLayout.LayoutParams(-1, -1))
         drawerPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#FFF8F3"))
+            setBackgroundColor(Color.parseColor("#F00A1124"))
             isClickable = true
         }
         drawerList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -245,7 +246,7 @@ class MainActivity : Activity() {
         }
         page.addView(statusTv, lp(-1, -2))
 
-        // Quick Controls Strip (Camera Vision | Mute NOVA | Mute Mic | Downloads)
+        // Quick Controls Strip (Camera Vision | Mute NOVA | Mute Mic | Contacts | Downloads)
         val ctrlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -258,9 +259,10 @@ class MainActivity : Activity() {
             setTextColor(SunsetColors.TEXT_PRIMARY)
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
+            elevation = dp(4).toFloat()
             contentDescription = desc
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = SunsetUiHelper.glassCard(this@MainActivity, 20)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = SunsetUiHelper.outlinePill(this@MainActivity, 22)
             setOnClickListener { act() }
         }
         val camPill = pillBtn("📷 Vision", "Camera Vision") { takePhoto() }
@@ -274,10 +276,16 @@ class MainActivity : Activity() {
             if (c != null) c.setMicMuted(m) else Vol.micMuted = m
             refreshMute()
         }
+        val contactsPill = pillBtn("👤 Contacts", "Open NOVA Private Contacts to add or edit numbers") {
+            startActivity(Intent(this, ProfileActivity::class.java))
+        }
+        val agentsPill = pillBtn("🤖 Agents", "Open NOVA 17 Live Agents Control Hub") {
+            startActivity(Intent(this, AgentsActivity::class.java))
+        }
         val dlPill = pillBtn("⬇ Downloads", "Open Downloads Manager") {
             startActivity(Intent(this, DownloadsActivity::class.java))
         }
-        for (p in listOf(camPill, muteNovaPill, muteMicPill, dlPill)) {
+        for (p in listOf(camPill, muteNovaPill, muteMicPill, agentsPill, contactsPill, dlPill)) {
             ctrlRow.addView(p, lp(-2, dp(48)).apply { rightMargin = dp(6) })
         }
         page.addView(HorizontalScrollView(this).apply {
@@ -429,7 +437,7 @@ class MainActivity : Activity() {
             setSingleLine()
             imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = SunsetUiHelper.glassCard(this@MainActivity, 24)
+            background = SunsetUiHelper.glassInput(this@MainActivity, 24)
             setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEND) { sendTyped(); true } else false }
         }
         val sendBtn = Button(this).apply {
@@ -617,6 +625,8 @@ class MainActivity : Activity() {
         drawerPanel.addView(head, lp(-1, -2))
 
         val rows = listOf<Triple<String, String, () -> Unit>>(
+            Triple("bolt", "NOVA 17 Live Agents & API Keys", { closeDrawer(); startActivity(Intent(this, AgentsActivity::class.java)) }),
+            Triple("chat", "WhatsApp Web (In-Browser)", { closeDrawer(); NovaBrowser.openWhatsAppWebUi(this) }),
             Triple("grid", I18n.t(this, "hub_btn") + " (98 Tools)", { closeDrawer(); startActivity(Intent(this, NovaHubActivity::class.java)) }),
             Triple("person", "AI Persona & Voice", { closeDrawer(); startActivity(Intent(this, PersonaActivity::class.java)) }),
             Triple("shield", "Owner Voice Biometrics", { closeDrawer(); startActivity(Intent(this, VoiceBiometricsActivity::class.java)) }),
@@ -636,7 +646,7 @@ class MainActivity : Activity() {
             Triple("sun", "Animation Studio", { closeDrawer(); SunsetDialogs.animStudio(this, Themes.current(this).accent, prefs) { statusTv.text = it } }),
             Triple("grid", "Macros", { closeDrawer(); SunsetDialogs.macrosDialog(this) { statusTv.text = it } }),
             Triple("palette", "Wallpaper Widgets (32)", { closeDrawer(); SunsetDialogs.themeDialog(this, Themes.current(this).accent, prefs, { orbView.invalidate() }, { pickWallpaper() }, { setStaticWallpaper(it) }, { setLiveWallpaper() }) }),
-            Triple("person", "Contacts & Profile", { closeDrawer(); startActivity(Intent(this, ProfileActivity::class.java)) }),
+            Triple("person", "NOVA Contacts & Profile", { closeDrawer(); startActivity(Intent(this, ProfileActivity::class.java)) }),
             Triple("tune", "All System Settings", { closeDrawer(); settingsDialog() })
         )
         for ((ic, label, act) in rows) {
@@ -748,7 +758,7 @@ class MainActivity : Activity() {
             background = if (isUser) {
                 SunsetUiHelper.gradientPill(this@MainActivity, 18)
             } else {
-                SunsetUiHelper.glassCard(this@MainActivity, 18, bg = Color.WHITE, stroke = SunsetColors.GLASS_STROKE)
+                SunsetUiHelper.glassCard(this@MainActivity, 18)
             }
         }
         tv.maxWidth = (resources.displayMetrics.widthPixels * 0.76f).toInt()
@@ -922,14 +932,13 @@ class MainActivity : Activity() {
         val accent = Themes.current(this).accent
         val sections = listOf(
             SSection("NOVA CONTROL", listOf(
-                SItem("mic", "Only NOVA mode", { "Respond when 'NOVA' wake word heard" }, null, { startMode(true) }),
-                SItem("bolt", "Always listen mode", { "Stay continuously live" }, null, { startMode(false) }),
+                SItem("bolt", "Always Listen Mode", { "Continuously listen to owner's voice (even when screen is off)" }, null, { startMode() }),
                 SItem("close", "Off NOVA", { "Stop background voice session" }, null, { stopLive(); statusTv.text = "Stopped" }),
                 SItem("vol_up", "Volume Boost", { "0-200% voice boost" }, null, { volumeDialog() })
             )),
             SSection("NOVA MODULES & TOOLS", FeatureUi.items(this, statusTv, h) { settingsDialog() }),
             SSection("SECURITY & SYSTEM", listOf(
-                SItem("lock", "Screen Lock PIN", { if (Unlocker.hasPin(this)) "PIN saved ✅" else "No PIN set" }, null, { pinDialog() }),
+                SItem("lock", "Screen Lock PIN / Password", { if (Unlocker.hasPin(this)) "PIN / Password saved ✅" else "No PIN / Password set" }, null, { pinDialog() }),
                 SItem("moon", "Azan Alerts", { "Scheduled Namaz reminders" }, { prefs.getBoolean("azan", true) }, {
                     val v = !prefs.getBoolean("azan", true); prefs.edit().putBoolean("azan", v).apply()
                     if (v) Prayer.scheduleNext(this) else Prayer.cancelAll(this)
@@ -985,12 +994,12 @@ class MainActivity : Activity() {
 
     private fun pinDialog() {
         val et = EditText(this).apply {
-            hint = if (Unlocker.hasPin(this@MainActivity)) "PIN saved (empty to remove)" else "Device PIN"
+            hint = if (Unlocker.hasPin(this@MainActivity)) "PIN / Password saved (empty to remove)" else "Device PIN or Password"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        AlertDialog.Builder(this).setTitle("Screen Lock PIN")
+        AlertDialog.Builder(this).setTitle("Screen Lock PIN / Password")
             .setView(LinearLayout(this).apply { setPadding(dp(20), dp(10), dp(20), 0); addView(et, lp(-1, -2)) })
-            .setPositiveButton("Save") { _, _ -> Unlocker.savePin(this, et.text.toString().trim()); statusTv.text = "PIN updated" }
+            .setPositiveButton("Save") { _, _ -> Unlocker.savePin(this, et.text.toString().trim()); statusTv.text = "PIN / Password updated" }
             .setNegativeButton("Cancel", null).show()
     }
 
@@ -1101,7 +1110,7 @@ class MainActivity : Activity() {
         }
         h.post(tickRun!!)
         if (!active && !autoTried && prefs.getBoolean("auto", false) &&
-            (prefs.getString("k", "") ?: "").isNotEmpty() && SetupActivity.accessibilityOn(this) &&
+            Keys.active(this).isNotEmpty() && SetupActivity.accessibilityOn(this) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) { autoTried = true; start() }
     }
@@ -1134,7 +1143,7 @@ class MainActivity : Activity() {
 
     private fun start() {
         if (!Net.online(this)) { statusTv.text = "No internet connection"; return }
-        if ((prefs.getString("k", "") ?: "").isEmpty()) {
+        if (Keys.active(this).isEmpty()) {
             statusTv.text = "Add Gemini API key in Setup first"
             startActivity(Intent(this, SetupActivity::class.java)); return
         }
@@ -1152,8 +1161,8 @@ class MainActivity : Activity() {
         paint()
     }
 
-    private fun startMode(wake: Boolean) {
-        prefs.edit().putBoolean("wake", wake).putBoolean("college", prefs.getBoolean("college", false) && wake).apply()
+    private fun startMode() {
+        prefs.edit().putBoolean("wake", false).putBoolean("college", false).apply()
         if (LiveService.isRunning()) { stopLive(); h.postDelayed({ start() }, 700) } else start()
     }
 

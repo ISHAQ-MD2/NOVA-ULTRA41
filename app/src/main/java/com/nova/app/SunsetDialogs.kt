@@ -110,6 +110,9 @@ object SunsetDialogs {
         list.addView(add, lp(-1, -2).apply { topMargin = dp(ctx, 4); bottomMargin = dp(ctx, 10) })
 
         val cur = Themes.current(ctx).id
+        val liveActive = try {
+            android.app.WallpaperManager.getInstance(ctx).wallpaperInfo?.packageName == ctx.packageName
+        } catch (_: Throwable) { false }
         for (th in allThemes) {
             val sel = th.id == cur
             val row = LinearLayout(ctx).apply {
@@ -117,7 +120,9 @@ object SunsetDialogs {
                 background = GradientDrawable().apply { cornerRadius = dp(ctx, 22).toFloat(); setColor(Color.parseColor("#14101C")); setStroke(dp(ctx, if (sel) 2 else 1), if (sel) th.accent else Color.parseColor("#33FFFFFF")) }
                 setOnClickListener {
                     Themes.set(ctx, th.id); onApplyTheme()
-                    onSetStatic(if (WallpaperWidgets.applyHomeLockPref(ctx)) 3 else 1)
+                    if (!liveActive) {
+                        onSetStatic(if (WallpaperWidgets.applyHomeLockPref(ctx)) 3 else 1)
+                    }
                     dialog.dismiss()
                 }
                 if (th.custom) setOnLongClickListener {
@@ -130,7 +135,16 @@ object SunsetDialogs {
             }
             val tx = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(ctx, 14), 0, 0, 0) }
             tx.addView(TextView(ctx).apply { text = th.name; setTextColor(Color.WHITE); textSize = 15.5f; typeface = Typeface.DEFAULT_BOLD })
-            tx.addView(TextView(ctx).apply { text = "${th.category} · " + if (sel) "Selected ✓" else if (th.custom) "Tap = apply · Long-press = delete" else "Tap to preview & apply"; setTextColor(if (sel) th.accent else Color.parseColor("#8C9AB0")); textSize = 12f })
+            tx.addView(TextView(ctx).apply {
+                val hint = when {
+                    sel -> if (liveActive) "Live 3D Active ✓" else "Selected ✓"
+                    th.custom -> if (liveActive) "Tap = live 3D switch · Long-press = delete" else "Tap = apply · Long-press = delete"
+                    liveActive -> "Tap = switch 3D Live Wallpaper"
+                    else -> "Tap to apply · Use 'Live Wallpaper' for 3D motion"
+                }
+                text = "${th.category} · $hint"
+                setTextColor(if (sel) th.accent else Color.parseColor("#8C9AB0")); textSize = 12f
+            })
             row.addView(iv, lp(dp(ctx, 58), dp(ctx, 58))); row.addView(tx, lp(0, -2, 1f))
             list.addView(row, lp(-1, -2).apply { bottomMargin = dp(ctx, 8) })
         }

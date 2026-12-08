@@ -63,8 +63,6 @@ class LiveClient(
     private val toolExec = Executors.newSingleThreadExecutor()
     private var ws: WebSocket? = null
     private val prefs = appCtx.getSharedPreferences("nova", Context.MODE_PRIVATE)
-    /** true = sirf "NOVA" bolne par jawab (data bachta hai). */
-    private val wakeMode get() = prefs.getBoolean("wake", true) && WakeWord.available(appCtx)
     @Volatile var active = false
     @Volatile var onActive: ((Boolean) -> Unit)? = null
     @Volatile var voiceBusy = false
@@ -72,13 +70,21 @@ class LiveClient(
     @Volatile private var lastActivity = 0L
     @Volatile private var pendingPhrase: String? = null
     @Volatile private var toolsBusy = 0
-    private var wake: WakeWord? = null
+    @Volatile private var pausedForExternalCall = false
+    @Volatile var userTurnSeq = 0
     private var lastBattWarn = 0L
     private val tick = object : Runnable {
         override fun run() {
             if (!running) return
-            try { checkIdle(); checkBattery(); watchdog() } catch (_: Exception) {}
-            main.postDelayed(this, 5000)
+            try {
+                if (CallAssistant.isAnyCallActive(appCtx) && !voiceBusy && !pausedForExternalCall) {
+                    pauseForExternalCall("Call")
+                } else if (pausedForExternalCall && !CallAssistant.isAnyCallActive(appCtx)) {
+                    resumeAfterExternalCall()
+                }
+                checkBattery(); watchdog()
+            } catch (_: Exception) {}
+            main.postDelayed(this, 2500)
         }
     }
     @Volatile private var running = false
@@ -104,13 +110,10 @@ class LiveClient(
         Tools.imageSink = { bytes -> sendImage(bytes) }
         lastActivity = System.currentTimeMillis()
         main.postDelayed(tick, 5000)
-        if (wakeMode) enterPassive()
-        else {
-            active = true; notifyActive(true)
-            commMode()
-            if (!Net.online(appCtx)) status("Internet nahi hai - connect hote hi dobara koshish karungi")
-            connect()
-        }
+        active = true; notifyActive(true)
+        commMode()
+        if (!Net.online(appCtx)) status("Internet nahi hai - connect hote hi dobara koshish karungi")
+        connect()
     }
 
     private fun notifyActive(a: Boolean) { main.post { onActive?.invoke(a) } }
@@ -142,48 +145,19 @@ class LiveClient(
         }
     }
 
-    /** Sula do: Gemini se connection band, mic sirf phone ke wake-word ke paas. Data zero, koi reaction nahi. */
-    fun enterPassive() {
-        main.post {
-            if (!running) return@post
-            gen++
-            main.removeCallbacks(connectTimeout)
-            try { ws?.close(1000, "idle") } catch (_: Exception) {}
-            ws = null; ready = false; active = false; pendingPhrase = null; resumeHandle = null
-            flushTranscript()
-            stopAudio()
-            try { audioManager.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
-            setSpeaking(false)
-            notifyActive(false)
-            status("Sun rahi hoon - sirf 'NOVA' bolne par jawab dungi")
-            wake?.stop()
-            if (!Vol.micMuted) wake = WakeWord(appCtx, main) { phrase -> wake = null; wakeNow(phrase) }.also { it.start() }
-        }
-    }
-
-    /** Jagao (wake-word, bubble tap ya screen-dekho se). */
+    /** Keep session always live and listening to owner. */
     fun wakeNow(phrase: String = "") {
         main.post {
             if (!running) return@post
             lastActivity = System.currentTimeMillis()
-            if (active) { if (phrase.isNotBlank()) sendText(phrase); return@post }
-            wake?.stop(); wake = null
-            pendingPhrase = phrase.ifBlank { "NOVA" }
+            if (active && ready) { if (phrase.isNotBlank()) sendText(phrase); return@post }
+            if (phrase.isNotBlank()) pendingPhrase = phrase
             active = true; notifyActive(true)
             netRetries = 0
             commMode()
-            status("Jaag rahi hoon...")
-            connect()
+            status("Connecting...")
+            if (ws == null) connect()
         }
-    }
-
-    fun toggleActive() { if (active && wakeMode) enterPassive() else wakeNow("NOVA") }
-
-    private fun checkIdle() {
-        if (!wakeMode || !active || !ready || voiceBusy) return
-        val now = System.currentTimeMillis()
-        if (speaking || toolsBusy > 0 || playQueue.isNotEmpty()) { lastActivity = now; return }
-        if (now - lastActivity > IDLE_MS) enterPassive()
     }
 
     private fun battery(): Pair<Int, Boolean> {
@@ -217,13 +191,13 @@ class LiveClient(
         val end = System.currentTimeMillis() + maxMs
         while (System.currentTimeMillis() < end && (speaking || playQueue.isNotEmpty())) Thread.sleep(200)
     }
-    /** Mic block: meri awaaz Gemini tak nahi jati (sunna band). Sote hue wake-word bhi band. */
+    /** Mic block: meri awaaz Gemini tak nahi jati (sunna band). */
     fun setMicMuted(m: Boolean) {
         Vol.micMuted = m
         main.post {
             if (!running) return@post
-            if (m) { try { wake?.stop() } catch (_: Exception) {}; wake = null; status("🎤 Mic mute - likh kar baat karo") }
-            else { status("🎤 Mic ON"); if (!active && wakeMode) enterPassive() }
+            if (m) status("🎤 Mic mute - likh kar baat karo")
+            else status("🎤 Mic ON - Sun rahi hoon")
         }
     }
 
@@ -235,8 +209,48 @@ class LiveClient(
         if (android.os.Build.VERSION.SDK_INT >= 31) try { audioManager.clearCommunicationDevice() } catch (_: Exception) {}
     }
 
-    /** WhatsApp voice ke liye NOVA poori band: connection, mic, speaker, call-mode, wake-word. */
-    fun suspendForVoice() {
+    /** Pause only local AudioRecord/AudioTrack for WhatsApp mic recording while keeping Live WebSocket alive so toolResponse is never dropped! */
+    fun pauseAudioForVoice(forCall: Boolean = false, callLabel: String = "Voice") {
+        voiceBusy = true
+        val latch = java.util.concurrent.CountDownLatch(1)
+        main.post {
+            try {
+                stopAudio()
+                setSpeaking(false)
+                status(if (forCall) "📞 $callLabel — NOVA call par baat kar rahi hai (owner mic off)" else "🎙️ WhatsApp voice record ho rahi hai...")
+            } finally { latch.countDown() }
+        }
+        try { latch.await(2, TimeUnit.SECONDS) } catch (_: Exception) {}
+        if (!forCall) forceNormalAudio()
+    }
+
+    /** Resume local AudioRecord/AudioTrack after WhatsApp mic recording finishes (or reconnect cleanly if socket dropped). */
+    fun resumeAudioAfterVoice(note: String = "") {
+        main.post {
+            if (!running) { voiceBusy = false; resumeActive = false; return@post }
+            if (CallAssistant.isAnyCallActive(appCtx)) {
+                voiceBusy = true
+                main.postDelayed({ resumeAudioAfterVoice(note) }, 1200L)
+                return@post
+            }
+            voiceBusy = false
+            resumeActive = false
+            pausedForExternalCall = false
+            lastActivity = System.currentTimeMillis()
+            commMode()
+            if (ws != null && ready) {
+                if (record == null) startAudio()
+                status("Live - boliye, $userName")
+            } else {
+                active = true; notifyActive(true); netRetries = 0
+                pendingPhrase = note.trim().takeIf { it.isNotEmpty() }
+                status("Sun rahi hoon..."); connect()
+            }
+        }
+    }
+
+    /** WhatsApp voice / AI call ke liye NOVA mic pause karti hai. Call mode mein hardware speakerphone nahi todna. */
+    fun suspendForVoice(forCall: Boolean = false, callLabel: String = "Call") {
         voiceBusy = true
         val latch = java.util.concurrent.CountDownLatch(1)
         main.post {
@@ -244,35 +258,48 @@ class LiveClient(
                 if (active) resumeActive = true
                 gen++
                 main.removeCallbacks(connectTimeout)
+                resumeHandle = null
                 try { ws?.close(1000, "voice") } catch (_: Exception) {}
                 ws = null; ready = false; active = false; pendingPhrase = null
                 flushTranscript()
-                try { val w = wake; wake = null; w?.stop() } catch (_: Exception) {}
                 stopAudio()
                 setSpeaking(false)
                 notifyActive(false)
-                status("Voice message ke liye band hoon...")
+                status(if (forCall) "📞 $callLabel — NOVA call par baat kar rahi hai (owner mic off)" else "Voice message ke liye band hoon...")
             } finally { latch.countDown() }
         }
         try { latch.await(2, TimeUnit.SECONDS) } catch (_: Exception) {}
-        forceNormalAudio()
+        if (!forCall) forceNormalAudio()
     }
 
-    /** Voice khatam: pehle jaisi halat mein wapas chalu (jagi thi to jag jaye, so rahi thi to sun-ti rahe). */
+    fun pauseForExternalCall(label: String = "Call") {
+        if (!running || voiceBusy || pausedForExternalCall) return
+        pausedForExternalCall = true
+        suspendForVoice(forCall = true, callLabel = label)
+    }
+
+    fun resumeAfterExternalCall() {
+        if (!pausedForExternalCall) return
+        pausedForExternalCall = false
+        resumeAfterVoice("")
+    }
+
+    /** Voice/call khatam: wapas owner se direct baat chalu (jab koi call active na ho). */
     fun resumeAfterVoice(note: String = "") {
         main.post {
+            if (!running) { voiceBusy = false; resumeActive = false; return@post }
+            if (CallAssistant.isAnyCallActive(appCtx)) {
+                voiceBusy = true
+                main.postDelayed({ resumeAfterVoice(note) }, 1200L)
+                return@post
+            }
             voiceBusy = false
-            val was = resumeActive; resumeActive = false
-            if (!running) return@post
+            resumeActive = false
+            pausedForExternalCall = false
             lastActivity = System.currentTimeMillis()
-            if (was) {
-                if (wakeMode) wakeNow(note)
-                else {
-                    active = true; notifyActive(true); netRetries = 0
-                    if (note.isNotBlank()) pendingPhrase = note
-                    commMode(); status("Jaag rahi hoon..."); connect()
-                }
-            } else if (wakeMode) enterPassive()
+            active = true; notifyActive(true); netRetries = 0
+            pendingPhrase = note.trim().takeIf { it.isNotEmpty() }
+            commMode(); status("Sun rahi hoon..."); connect()
         }
     }
 
@@ -339,6 +366,8 @@ class LiveClient(
         if (ready) {
             // Baat-cheet ke beech mein connection toot gaya: khud wapas jud jao
             ready = false
+            if (voiceBusy || toolsBusy > 0) resumeHandle = null
+            if (voiceBusy) return
             if (netRetries < MAX_NET_RETRIES) {
                 netRetries++; reconnect("Connection toota - dobara jud rahi hoon ($netRetries)...", 1500L * netRetries)
             } else giveUp(why)
@@ -347,6 +376,7 @@ class LiveClient(
         val netIssue = !Net.online(appCtx) || why.contains("resolve host", true) || why.contains("dns", true) ||
             why.contains("timeout", true) || why.contains("timed out", true) || why.contains("failed to connect", true) ||
             why.contains("unreachable", true) || why.contains("connection reset", true) || why.contains("software caused", true)
+        if (netIssue) Net.markSlowEvent()
         if (netIssue && netRetries < MAX_NET_RETRIES) {
             netRetries++
             reconnect("Net ka masla - dobara koshish ($netRetries/$MAX_NET_RETRIES)...", 2000L * netRetries)
@@ -357,8 +387,15 @@ class LiveClient(
     }
 
     private fun giveUp(why: String) {
-        status("Error: " + Net.friendly(appCtx, why))
-        if (wakeMode) main.postDelayed({ if (running && !ready) enterPassive() }, 4000) else stop()
+        status("Reconnecting: " + Net.friendly(appCtx, why))
+        val fatalAuth = why.contains("API key", true) || why.contains("HTTP 400") || why.contains("HTTP 401")
+        if (fatalAuth) { stop(); return }
+        main.postDelayed({
+            if (running && !ready && !voiceBusy) {
+                netRetries = 0
+                connect()
+            }
+        }, 6000L)
     }
 
     private fun reconnect(msg: String, delayMs: Long) {
@@ -383,7 +420,6 @@ class LiveClient(
         ws = null
         toolExec.shutdownNow()
         main.removeCallbacks(tick)
-        wake?.stop(); wake = null
         stopAudio()
         try { audioManager.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
         speaking = false; active = false
@@ -454,7 +490,9 @@ class LiveClient(
             if (record == null && !voiceBusy) startAudio()
             status("Live - boliye, $userName")
             pendingPhrase?.let { ph -> pendingPhrase = null
-                ws?.send(JSONObject().put("realtimeInput", JSONObject().put("text", "(User ne NOVA ko bulaya aur bola:) $ph")).toString()) }
+                val prompt = if (ph.startsWith("[SYSTEM]")) ph
+                else "(User ne NOVA ko bulaya aur bola:) $ph"
+                ws?.send(JSONObject().put("realtimeInput", JSONObject().put("text", prompt)).toString()) }
             return
         }
         val calls = json.optJSONObject("toolCall")?.optJSONArray("functionCalls")
@@ -488,7 +526,16 @@ class LiveClient(
             try { track?.apply { pause(); flush(); play() } } catch (_: Exception) {}
             setSpeaking(false)
         }
-        sc.optJSONObject("inputTranscription")?.optString("text")?.let { if (it.isNotEmpty()) { lastActivity = System.currentTimeMillis(); synchronized(inBuf) { inBuf.append(it); WallBus.live("user", inBuf.toString()) } } }
+        sc.optJSONObject("inputTranscription")?.optString("text")?.let {
+            if (it.isNotEmpty()) {
+                lastActivity = System.currentTimeMillis()
+                synchronized(inBuf) {
+                    if (inBuf.isEmpty()) userTurnSeq++
+                    inBuf.append(it)
+                    WallBus.live("user", inBuf.toString())
+                }
+            }
+        }
         sc.optJSONObject("outputTranscription")?.optString("text")?.let { if (it.isNotEmpty()) synchronized(outBuf) { outBuf.append(it); WallBus.live("nova", outBuf.toString()) } }
         if (sc.optBoolean("turnComplete")) flushTranscript()
         val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts") ?: return
@@ -517,6 +564,7 @@ class LiveClient(
     fun sendText(t: String) {
         if (!ready || t.isBlank()) { status("Pehle NOVA Start karo"); return }
         lastActivity = System.currentTimeMillis()
+        userTurnSeq++
         Memory.log("user", t)
         ws?.send(JSONObject().put("realtimeInput", JSONObject().put("text", t)).toString())
     }
@@ -589,7 +637,7 @@ class LiveClient(
                             val lv = rms(buf, n)
                             Vol.micLevel = lv
                             if (lv > 0.12f && ready && !Vol.micMuted) lastLoud = System.currentTimeMillis()
-                            if (ready && !Vol.micMuted) {
+                            if (ready && !Vol.micMuted && !CallAssistant.isAnyCallActive(appCtx)) {
                                 val bioActive = VoiceIntelligence.isBiometricEnabled(appCtx) && VoiceIntelligence.isVoiceEnrolled(appCtx)
                                 var allowAudio = true
                                 if (bioActive && lv > 0.055f) {

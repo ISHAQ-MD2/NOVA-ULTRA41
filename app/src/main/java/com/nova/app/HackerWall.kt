@@ -1,7 +1,9 @@
 package com.nova.app
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.*
+import android.os.SystemClock
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.*
@@ -20,9 +22,12 @@ class HackerWall(private val ctx: Context) {
     private var u = 2f
     private val prefs = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE)
     private var accent = Color.parseColor("#00FF9C")
-    private var bg: Bitmap? = null
+    private var curTheme: Theme = Themes.current(ctx)
+    private var rawBg: Bitmap? = null
+    private var themeLiveFx: ThemeLiveFx? = null
     private var overlay: Bitmap? = null
     private var themeId = ""
+    private var styleCheckTick = 0
 
     private val mono: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
     private val monoB: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -70,33 +75,32 @@ class HackerWall(private val ctx: Context) {
 
     private val topList: List<Wd> by lazy { listOf(
         Wd("status", 16f, 1, 0) { c, r -> wStatus(c, r) },
-        Wd("clock", 66f, 2, 0) { c, r -> wClock(c, r) }, Wd("battery", 66f, 2, 0) { c, r -> wBattery(c, r) },
+        Wd("battery", 60f, 1, 0) { c, r -> wBattery(c, r) },
         Wd("storage", 54f, 3, 0) { c, r -> wStorage(c, r) }, Wd("ram", 54f, 3, 0) { c, r -> wRam(c, r) }, Wd("net", 54f, 3, 0) { c, r -> wNet(c, r) },
         Wd("cpu", 42f, 2, 1) { c, r -> wCpu(c, r) }, Wd("sensors", 42f, 2, 1) { c, r -> wSensors(c, r) }
     ) }
     private val bottomList: List<Wd> by lazy { listOf(
-        Wd("browser", 124f, 1, 3) { c, r -> wBrowser(c, r) },
+        Wd("browser", 118f, 1, 3) { c, r -> wBrowser(c, r) },
+        Wd("agents", 184f, 1, 0) { c, r -> wAgents(c, r) },
         Wd("remind", 66f, 2, 0) { c, r -> wRemind(c, r) }, Wd("prayer", 66f, 2, 0) { c, r -> wSky(c, r) },
-        Wd("voice", 74f, 1, 0) { c, r -> wVoice(c, r) },
-        Wd("feed", 58f, 1, 3) { c, r -> wFeed(c, r) },
-        Wd("files", 58f, 2, 1) { c, r -> wFiles(c, r) }, Wd("clip", 58f, 2, 1) { c, r -> wClip(c, r) },
-        Wd("termux", 50f, 1, 1) { c, r -> wTermux(c, r) },
-        Wd("wifi", 42f, 2, 4) { c, r -> wWifi(c, r) }, Wd("event", 42f, 2, 4) { c, r -> wEvent(c, r) },
-        Wd("nova", 24f, 1, 5) { c, r -> wNova(c, r) },
-        Wd("action", 18f, 1, 2) { c, r -> wAction(c, r) }
+        Wd("voice", 70f, 1, 1) { c, r -> wVoice(c, r) },
+        Wd("termux", 46f, 1, 2) { c, r -> wTermux(c, r) },
+        Wd("nova", 22f, 1, 5) { c, r -> wNova(c, r) },
+        Wd("action", 18f, 1, 4) { c, r -> wAction(c, r) }
     ) }
 
     companion object {
-        val KEYS = listOf("status" to "Status line (net, IP, NOVA)", "clock" to "Clock + date + uptime", "battery" to "Battery + temperature",
+        val KEYS = listOf("status" to "Status line (net, IP, NOVA)", "battery" to "Battery + temperature",
             "storage" to "Storage used / free", "ram" to "RAM + graph", "net" to "Net speed + graph", "cpu" to "CPU cores", "sensors" to "Sensors (tilt, light)",
-            "remind" to "Reminders (asli)", "prayer" to "Namaz + mausam", "voice" to "Voice text + waveform", "feed" to "Live event feed (hacker log)",
-            "files" to "Nayi files (naam + size)", "clip" to "Clipboard", "termux" to "Termux command", "wifi" to "WiFi signal + data total",
-            "event" to "Agla calendar event", "nova" to "NOVA stats (tools, msgs, server)", "action" to "Last action",
+            "agents" to "Live Agents (17 agents: Working / Free / Off)",
+            "remind" to "Reminders (asli)", "prayer" to "Namaz + mausam", "voice" to "Voice text + waveform",
+            "termux" to "Termux command", "nova" to "NOVA stats (tools, msgs, server)", "action" to "Last action",
             "rain" to "Matrix rain (asli data ke akshar)", "fish" to "Touch worms (ungli par aate hain)",
-            "browser" to "NOVA Browser (jo wo abhi kar rahi hai live)")
+            "browser" to "NOVA Browser (jo wo abhi kar rahi hai live)",
+            "charging" to "Lock-screen charging animation (ETA + 0-100 count)")
         fun on(ctx: Context, key: String) = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE).getBoolean("wpw_$key", true)
-        /** 0=normal grid, 1=center bada, 2=upar-left corner, 3=upar-right corner, 4=bilkul nahi. */
-        fun clockStyle(ctx: Context) = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE).getInt("wp_clockstyle", 0).coerceIn(0, 4)
+        /** Legacy compatibility helper. */
+        fun clockStyle(ctx: Context) = 4
     }
 
     private fun enabled(k: String) = prefs.getBoolean("wpw_$k", true)
@@ -104,11 +108,11 @@ class HackerWall(private val ctx: Context) {
     private val clockFonts by lazy { arrayOf(monoB, Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD), Typeface.create(Typeface.SERIF, Typeface.BOLD)) }
 
     fun reloadStyle() {
-        val th = Themes.current(ctx); accent = th.accent
-        if (th.id != themeId || bg == null) {
+        val th = Themes.current(ctx); curTheme = th; accent = th.accent
+        if (th.id != themeId || rawBg == null) {
             themeId = th.id
-            val src = try { Themes.wallpaper(ctx, th) } catch (_: Throwable) { null }
-            bg = if (src != null && w > 0) coverScale(src, w, h) else null
+            rawBg = try { Themes.wallpaper(ctx, th) } catch (_: Throwable) { null }
+            if (themeLiveFx == null) themeLiveFx = ThemeLiveFx()
         }
     }
 
@@ -136,7 +140,7 @@ class HackerWall(private val ctx: Context) {
 
     fun resize(W: Int, H: Int) {
         w = W; h = H; u = W / 360f
-        bg = null; reloadStyle(); buildOverlay()
+        rawBg = null; reloadStyle(); buildOverlay()
         cols.clear()
         val n = (W / (13f * u)).toInt().coerceAtLeast(6)
         for (i in 0 until n) cols.add(Col(rnd.nextFloat() * H, 40f * u + rnd.nextFloat() * 90f * u, 6 + rnd.nextInt(12)))
@@ -203,13 +207,15 @@ class HackerWall(private val ctx: Context) {
         return out
     }
     private fun panel(c: Canvas, r: RectF, title: String, hot: Boolean = false) {
-        fill.color = Color.argb(if (hot) 150 else 105, 2, 8, 6); c.drawRoundRect(r, 5 * u, 5 * u, fill)
-        line.strokeWidth = 1f * u; line.color = col(if (hot) 230 else 120); c.drawRoundRect(r, 5 * u, 5 * u, line)
-        line.strokeWidth = 2f * u; line.color = col(255)
+        fill.color = Color.argb(if (hot) 152 else 116, 10, 16, 36); c.drawRoundRect(r, 9 * u, 9 * u, fill)
+        line.strokeWidth = 1f * u; line.color = Color.argb(if (hot) 125 else 75, 255, 255, 255); c.drawRoundRect(r, 9 * u, 9 * u, line)
+        line.strokeWidth = 1.4f * u; line.color = Color.argb(120, 255, 255, 255)
+        c.drawLine(r.left + 8 * u, r.top + 0.7f * u, r.right - 8 * u, r.top + 0.7f * u, line)
+        line.strokeWidth = 2f * u; line.color = col(if (hot) 255 else 210)
         val l = 9 * u
         c.drawLine(r.left, r.top + l, r.left, r.top, line); c.drawLine(r.left, r.top, r.left + l, r.top, line)
         c.drawLine(r.right - l, r.bottom, r.right, r.bottom, line); c.drawLine(r.right, r.bottom, r.right, r.bottom - l, line)
-        txt(c, title, r.left + 7 * u, r.top + 11 * u, 8f, col(230), bold = true)
+        txt(c, title, r.left + 8 * u, r.top + 11 * u, 8f, col(240), bold = true)
     }
     private fun bar(c: Canvas, x: Float, y: Float, bw: Float, bh: Float, frac: Float, color: Int) {
         fill.color = Color.argb(70, 255, 255, 255); rf.set(x, y, x + bw, y + bh); c.drawRoundRect(rf, bh / 2, bh / 2, fill)
@@ -233,16 +239,25 @@ class HackerWall(private val ctx: Context) {
     fun draw(c: Canvas) {
         if (w <= 0) return
         now = System.currentTimeMillis()
+        styleCheckTick++
+        if (styleCheckTick % 20 == 0) {
+            val wantTheme = prefs.getString("theme", "w3d_crimson") ?: "w3d_crimson"
+            if (wantTheme != themeId) reloadStyle()
+        }
         BrowserMirror.wanted = enabled("browser")      // browser ki tasveer sirf tab banti hai jab wallpaper dikh raha ho
         val dt = if (lastFrame == 0L) 0.033f else ((now - lastFrame) / 1000f).coerceIn(0.005f, 0.06f)
         lastFrame = now
         c.drawColor(Color.BLACK)
-        bg?.let { c.drawBitmap(it, 0f, 0f, null) }
-        fill.color = Color.argb(120, 0, 0, 0); c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fill)
+        val fx = themeLiveFx ?: ThemeLiveFx().also { themeLiveFx = it }
+        fx.draw(
+            c, curTheme, rawBg, w.toFloat(), h.toFloat(), dt,
+            panX = panX, ax = WallData.ax, ay = WallData.ay,
+            dimOverlayAlpha = if (themeId == "h3" || themeId.startsWith("w3d_")) 22 else 46
+        )
         if (enabled("rain")) drawRain(c, dt)
         layout(c)
-        val cs = clockStyle()
-        if (cs in 1..3 && enabled("clock")) drawClockStyle(c, cs)
+        val chg = SystemSecurityTools.ChargeTracker.sample(ctx)
+        if (chg.charging && enabled("charging")) drawChargingOverlay(c, chg)
         if (enabled("fish")) drawWorms(c, dt)
         drawFx(c)
         drawAlert(c)
@@ -262,8 +277,7 @@ class HackerWall(private val ctx: Context) {
 
     private fun layout(c: Canvas) {
         val mx = 10 * u; val gap = 6 * u
-        val cs = clockStyle()
-        val top = groups(topList.filter { enabled(it.key) && !(it.key == "clock" && cs != 0) })
+        val top = groups(topList.filter { enabled(it.key) })
         var yTop = 30 * u
         for (g in top) yTop += g[0].hu * u + gap
         val bot = groups(bottomList.filter { enabled(it.key) && (it.key != "browser" || NovaBrowser.host != NovaBrowser.Host.NONE) })
@@ -422,29 +436,72 @@ class HackerWall(private val ctx: Context) {
         txt(c, nova, r.right - 4 * u, r.centerY() + 3 * u, 9f, if (Vol.speaking) Color.WHITE else col(230), Paint.Align.RIGHT, true)
     }
 
-    private fun wClock(c: Canvas, r: RectF) {
-        panel(c, r, "// TIME")
-        val d = Date(now)
-        txt(c, fmtHms.format(d), r.left + 8 * u, r.top + 41 * u, 30f, Color.WHITE, bold = true)
-        val cal = Calendar.getInstance()
-        val dayFrac = (cal.get(Calendar.HOUR_OF_DAY) * 3600 + cal.get(Calendar.MINUTE) * 60 + cal.get(Calendar.SECOND)) / 86400f
-        txt(c, fmtDate.format(d), r.left + 8 * u, r.top + 54 * u, 8.5f, col(230))
-        bar(c, r.left + 8 * u, r.bottom - 7 * u, r.width() - 16 * u, 3 * u, dayFrac, col(230))
-        txt(c, "UP " + fmtDur(WallData.snap?.uptimeMs ?: 0L), r.right - 8 * u, r.top + 11 * u, 8f, col(200), Paint.Align.RIGHT)
+    private fun wAgents(c: Canvas, r: RectF) {
+        val list = NovaAgents.snapshot(ctx)
+        val working = list.count { it.status == NovaAgents.Status.WORKING }
+        val free = list.count { it.status == NovaAgents.Status.FREE }
+        val pulse = (sin(now / 180.0) * 0.5 + 0.5).toFloat()
+        panel(c, r, "// LIVE AGENTS (${list.size}) • ${working} WORK / ${free} FREE", hot = working > 0)
+
+        val rowsPerCol = ((list.size + 1) / 2).coerceAtLeast(1)
+        val colW = (r.width() - 18f * u) / 2f
+        val rowH = (r.height() - 22f * u) / rowsPerCol.toFloat()
+        val startY = r.top + 17f * u
+
+        for ((idx, info) in list.withIndex()) {
+            val sp = NovaAgents.byId(info.id)
+            val colIdx = idx / rowsPerCol
+            val rowIdx = idx % rowsPerCol
+            val x = r.left + 7f * u + colIdx * (colW + 4f * u)
+            val cy = startY + rowIdx * rowH + rowH * 0.48f
+
+            if (info.status == NovaAgents.Status.WORKING) {
+                fill.color = col((40 + 45 * pulse).toInt(), Color.parseColor("#00E5FF"))
+                rf.set(x - 2f * u, startY + rowIdx * rowH, x + colW, startY + (rowIdx + 1) * rowH - 1.5f * u)
+                c.drawRoundRect(rf, 3f * u, 3f * u, fill)
+            }
+
+            val dotCol = when (info.status) {
+                NovaAgents.Status.WORKING -> Color.parseColor("#00E5FF")
+                NovaAgents.Status.FREE -> Color.parseColor("#00FF9C")
+                NovaAgents.Status.OFF -> Color.parseColor("#FF5252")
+            }
+            fill.color = dotCol
+            c.drawCircle(x + 4f * u, cy, (if (info.status == NovaAgents.Status.WORKING) 3.1f + pulse * 0.9f else 2.4f) * u, fill)
+
+            val stTag = when (info.status) {
+                NovaAgents.Status.WORKING -> info.currentTask.ifBlank { "WORK" }.take(12)
+                NovaAgents.Status.FREE -> "FREE"
+                NovaAgents.Status.OFF -> "OFF"
+            }
+            val txtCol = when (info.status) {
+                NovaAgents.Status.WORKING -> Color.WHITE
+                NovaAgents.Status.FREE -> col(235)
+                NovaAgents.Status.OFF -> Color.argb(150, 255, 130, 130)
+            }
+            val label = String.format(Locale.US, "%02d %-7s %s", sp.id, sp.shortName.take(7), stTag)
+            txt(c, fit(label, 7.2f, colW - 11f * u), x + 9.5f * u, cy + 2.6f * u, 7.2f, txtCol, bold = info.status == NovaAgents.Status.WORKING)
+        }
     }
 
     private fun wBattery(c: Canvas, r: RectF) {
         panel(c, r, "// POWER")
         val s = WallData.snap ?: return
-        val cx = r.left + 30 * u; val cy = r.centerY() + 4 * u; val rad = 20 * u
+        val chg = SystemSecurityTools.ChargeTracker.sample(ctx)
+        val pctShow = if (chg.charging) chg.displayLevel else s.batPct
+        val cx = r.left + 30 * u; val cy = r.centerY() + 4 * u; val rad = 18 * u
         line.strokeWidth = 4f * u; line.color = Color.argb(70, 255, 255, 255); c.drawCircle(cx, cy, rad, line)
-        line.color = if (s.batPct <= 15 && !s.charging) Color.RED else col(255)
-        rf.set(cx - rad, cy - rad, cx + rad, cy + rad); c.drawArc(rf, -90f, 360f * s.batPct / 100f, false, line)
-        txt(c, "${s.batPct}", cx, cy + 4 * u, 12f, Color.WHITE, Paint.Align.CENTER, true)
+        line.color = if (pctShow <= 15 && !s.charging) Color.RED else col(255)
+        rf.set(cx - rad, cy - rad, cx + rad, cy + rad); c.drawArc(rf, -90f, 360f * pctShow / 100f, false, line)
+        txt(c, "$pctShow", cx, cy + 4 * u, 11.5f, Color.WHITE, Paint.Align.CENTER, true)
         val x = r.left + 62 * u
-        txt(c, if (s.charging) "CHARGING" else "ON BATTERY", x, r.top + 28 * u, 8.5f, col(240), bold = true)
-        txt(c, String.format(Locale.US, "TEMP %.1f C", s.batTemp), x, r.top + 40 * u, 8.5f, Color.WHITE)
-        txt(c, String.format(Locale.US, "VOLT %.2f V", s.batMv / 1000f), x, r.top + 52 * u, 8.5f, Color.WHITE)
+        if (chg.charging) {
+            txt(c, "CHG ${chg.subCount}/100 • FULL ${chg.etaFormatted}", x, r.top + 30 * u, 8.5f, col(245), bold = true)
+            txt(c, String.format(Locale.US, "%.1f°C  %.2fV  %s", s.batTemp, s.batMv / 1000f, chg.pluggedLabel), x, r.top + 46 * u, 8f, Color.WHITE)
+        } else {
+            txt(c, "ON BATTERY • ${String.format(Locale.US, "%.1f°C", s.batTemp)}", x, r.top + 30 * u, 8.5f, col(240), bold = true)
+            txt(c, String.format(Locale.US, "VOLTAGE %.2f V", s.batMv / 1000f), x, r.top + 46 * u, 8.5f, Color.WHITE)
+        }
     }
 
     private fun wStorage(c: Canvas, r: RectF) {
@@ -537,78 +594,26 @@ class HackerWall(private val ctx: Context) {
         val n1 = wrap(typed(WallBus.novaLine, WallBus.novaAt).ifEmpty { "..." }, 8.5f, tw - 22 * u, 2)
         txt(c, "YOU", r.left + 8 * u, r.top + 24 * u, 8f, Color.WHITE, bold = true)
         for ((i, l) in u1.withIndex()) txt(c, l, r.left + 32 * u, r.top + 24 * u + i * 10 * u, 8.5f, Color.WHITE)
-        txt(c, "NOVA", r.left + 8 * u, r.top + 50 * u, 8f, col(255), bold = true)
-        for ((i, l) in n1.withIndex()) txt(c, l, r.left + 32 * u, r.top + 50 * u + i * 10 * u, 8.5f, col(240))
-        // waveform: asli awaaz ka level (NOVA upar, aap neeche)
+        txt(c, "NOVA", r.left + 8 * u, r.top + 48 * u, 8f, col(255), bold = true)
+        for ((i, l) in n1.withIndex()) txt(c, l, r.left + 32 * u, r.top + 48 * u + i * 10 * u, 8.5f, col(240))
         waveTick++
         if (waveTick % 2 == 0) { waveN[wavePos] = Vol.level; waveU[wavePos] = Vol.micLevel; wavePos = (wavePos + 1) % waveN.size }
         val x0 = r.right - 62 * u; val mid = r.centerY() + 6 * u; val bw = 56 * u / waveN.size
         for (i in 0 until waveN.size) {
             val k = (wavePos + i) % waveN.size
-            val a = (waveN[k] * 26f * u).coerceIn(0.6f * u, 24f * u); val b = (waveU[k] * 26f * u).coerceIn(0.6f * u, 24f * u)
+            val a = (waveN[k] * 24f * u).coerceIn(0.6f * u, 22f * u); val b = (waveU[k] * 24f * u).coerceIn(0.6f * u, 22f * u)
             fill.color = col(230); c.drawRect(x0 + i * bw, mid - a, x0 + i * bw + bw * 0.7f, mid, fill)
             fill.color = Color.argb(200, 255, 255, 255); c.drawRect(x0 + i * bw, mid, x0 + i * bw + bw * 0.7f, mid + b, fill)
         }
     }
 
-    private fun wFeed(c: Canvas, r: RectF) {
-        panel(c, r, "// LIVE LOG", hot = WallBus.feed.firstOrNull()?.let { now - it.at < 3000 } == true)
-        val l = WallBus.feed
-        if (l.isEmpty()) { txt(c, "abhi koi event nahi", r.left + 8 * u, r.top + 30 * u, 8f, col(170)); return }
-        for ((i, e) in l.take(4).withIndex()) {
-            val y = r.top + 22 * u + i * 9.2f * u
-            val age = now - e.at
-            val s = fmtHms.format(Date(e.at)) + " " + e.tag + " " + e.text
-            txt(c, fit(s, 7.2f, r.width() - 14 * u), r.left + 8 * u, y, 7.2f, if (age < 4000) Color.WHITE else col(215 - min(100, (age / 1000).toInt() * 3)))
-        }
-    }
-
-    private fun wFiles(c: Canvas, r: RectF) {
-        panel(c, r, "// NEW FILES", hot = now < WallBus.flashUntil)
-        val l = WallBus.files
-        if (l.isEmpty()) { txt(c, "abhi koi nayi file nahi", r.left + 8 * u, r.top + 32 * u, 8f, col(170)); return }
-        for ((i, f) in l.take(3).withIndex()) {
-            val y = r.top + 24 * u + i * 12 * u
-            txt(c, fit(f.name, 7.8f, r.width() - 14 * u), r.left + 8 * u, y, 7.8f, if (f.fresh) Color.WHITE else col(200), bold = f.fresh)
-            txt(c, WallData.fmtBytes(f.size), r.left + 8 * u, y + 5.5f * u, 6.8f, col(170))
-        }
-    }
-
-    private fun wClip(c: Canvas, r: RectF) {
-        panel(c, r, "// CLIPBOARD")
-        val s = WallData.snap
-        val t = s?.clipText ?: ""
-        if (t.isEmpty()) { txt(c, "khali", r.left + 8 * u, r.top + 32 * u, 8f, col(170)); return }
-        txt(c, fit((s?.clipAbout ?: "").uppercase(), 8f, r.width() - 14 * u), r.left + 8 * u, r.top + 25 * u, 8f, Color.WHITE, bold = true)
-        val ls = wrap(t, 7.5f, r.width() - 14 * u, 3)
-        for ((i, l) in ls.withIndex()) txt(c, l, r.left + 8 * u, r.top + 35 * u + i * 8.5f * u, 7.5f, col(225))
-    }
-
     private fun wTermux(c: Canvas, r: RectF) {
         panel(c, r, "// TERMUX", hot = now - WallBus.termuxAt < 6000)
-        if (WallBus.termuxCmd.isEmpty()) { txt(c, "koi command nahi chali", r.left + 8 * u, r.top + 30 * u, 8f, col(170)); return }
-        txt(c, fit("$ " + WallBus.termuxCmd.replace('\n', ' '), 8f, r.width() - 14 * u), r.left + 8 * u, r.top + 24 * u, 8f, Color.WHITE, bold = true)
+        if (WallBus.termuxCmd.isEmpty()) { txt(c, "koi command nahi chali", r.left + 8 * u, r.top + 28 * u, 8f, col(170)); return }
+        txt(c, fit("$ " + WallBus.termuxCmd.replace('\n', ' '), 8f, r.width() - 14 * u), r.left + 8 * u, r.top + 23 * u, 8f, Color.WHITE, bold = true)
         val o = WallBus.termuxOut.replace("stdout:", "").replace("stderr:", "").trim().replace('\n', ' ')
         val ls = wrap(o, 7.5f, r.width() - 14 * u, 2)
-        for ((i, l) in ls.withIndex()) txt(c, l, r.left + 8 * u, r.top + 34 * u + i * 8.5f * u, 7.5f, col(225))
-    }
-
-    private fun wWifi(c: Canvas, r: RectF) {
-        panel(c, r, "// LINK")
-        val s = WallData.snap ?: return
-        if (s.wifiRssi > -127) {
-            txt(c, "WIFI ${s.wifiRssi} dBm  ${s.wifiMbps} Mbps", r.left + 8 * u, r.top + 24 * u, 7.8f, Color.WHITE, bold = true)
-            bar(c, r.left + 8 * u, r.top + 28 * u, r.width() - 16 * u, 3 * u, ((s.wifiRssi + 100) / 60f), col(255))
-        } else txt(c, s.net, r.left + 8 * u, r.top + 24 * u, 8f, Color.WHITE, bold = true)
-        txt(c, fit("DATA v" + WallData.fmtBytes(s.rxTotal) + " ^" + WallData.fmtBytes(s.txTotal), 7.2f, r.width() - 14 * u), r.left + 8 * u, r.top + 38 * u, 7.2f, col(215))
-    }
-
-    private fun wEvent(c: Canvas, r: RectF) {
-        panel(c, r, "// NEXT EVENT")
-        val e = WallData.snap?.nextEvent ?: ""
-        if (e.isEmpty()) { txt(c, "calendar mein kuch nahi", r.left + 8 * u, r.top + 28 * u, 7.8f, col(170)); return }
-        val ls = wrap(e, 7.8f, r.width() - 14 * u, 2)
-        for ((i, l) in ls.withIndex()) txt(c, l, r.left + 8 * u, r.top + 24 * u + i * 9 * u, 7.8f, if (i == 0) Color.WHITE else col(225))
+        for ((i, l) in ls.withIndex()) txt(c, l, r.left + 8 * u, r.top + 33 * u + i * 8.5f * u, 7.5f, col(225))
     }
 
     /** NOVA ka browser jo abhi kar raha hai, uski live (halki) tasveer. Video wali jagah kaali ho sakti hai. */
@@ -639,35 +644,101 @@ class HackerWall(private val ctx: Context) {
         txt(c, fit("LAST > " + WallBus.actionLine, 7.8f, r.width() - 4 * u), r.left + 2 * u, r.centerY() + 3 * u, 7.8f, col(220))
     }
 
-    /** v30: 5 wallpaper styles ke liye clock alag jagah/font mein (center bada / corner chhota / bilkul nahi). */
-    private fun drawClockStyle(c: Canvas, cs: Int) {
-        val d = Date(now)
-        val time = fmtHms.format(d); val date = fmtDate.format(d)
-        val font = clockFonts[(cs - 1).coerceIn(0, clockFonts.size - 1)]
-        tp.typeface = font
-        when (cs) {
-            1 -> {
-                tp.textAlign = Paint.Align.CENTER
-                tp.textSize = 46f * u; tp.color = col(235, Color.WHITE)
-                c.drawText(time, w / 2f, h * 0.46f, tp)
-                tp.textSize = 12f * u; tp.color = col(220)
-                c.drawText(date, w / 2f, h * 0.46f + 20 * u, tp)
-            }
-            2 -> {
-                tp.textAlign = Paint.Align.LEFT
-                tp.textSize = 15f * u; tp.color = col(235, Color.WHITE)
-                c.drawText(time, 10 * u, 24 * u, tp)
-                tp.textSize = 8f * u; tp.color = col(200)
-                c.drawText(date, 10 * u, 34 * u, tp)
-            }
-            3 -> {
-                tp.textAlign = Paint.Align.RIGHT
-                tp.textSize = 15f * u; tp.color = col(235, Color.WHITE)
-                c.drawText(time, w - 10 * u, 24 * u, tp)
-                tp.textSize = 8f * u; tp.color = col(200)
-                c.drawText(date, w - 10 * u, 34 * u, tp)
-            }
+    /** Lock-screen & live wallpaper charging HUD: animated orb, reverse ETA countdown, and 0->100 cycle counter. */
+    private fun drawChargingOverlay(c: Canvas, st: SystemSecurityTools.ChargeTracker.State) {
+        val elapsedNow = SystemClock.elapsedRealtime()
+        val t = (elapsedNow % 600_000L) / 1000f
+        val isLocked = try {
+            (ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
+        } catch (_: Throwable) { false }
+
+        val cardW = w - 28f * u
+        val cardH = 128f * u
+        val cardL = 14f * u
+        val cardT = if (isLocked) h * 0.34f else h * 0.36f
+        val cardR = RectF(cardL, cardT, cardL + cardW, cardT + cardH)
+
+        // Backdrop card
+        fill.color = Color.argb(if (isLocked) 215 else 180, 4, 14, 24)
+        c.drawRoundRect(cardR, 14f * u, 14f * u, fill)
+
+        val rollAge = elapsedNow - st.justRolledAtMs
+        val rollFlash = if (st.justRolledAtMs > 0L && rollAge in 0L..900L) 1f - rollAge / 900f else 0f
+
+        line.strokeWidth = (1.6f + rollFlash * 1.4f) * u
+        line.color = if (rollFlash > 0.1f) col(255, Color.parseColor("#00FF9C")) else col(190)
+        c.drawRoundRect(cardR, 14f * u, 14f * u, line)
+
+        // Animated energy particles inside card
+        c.save()
+        c.clipRect(cardR)
+        for (i in 0 until 14) {
+            val p = ((t * (0.55f + (i % 4) * 0.15f) + i * 0.17f) % 1f)
+            val px = cardL + (12f + ((i * 29) % 310)) * u
+            val py = cardR.bottom - p * cardH
+            val a = ((1f - p) * sin(p * Math.PI).toFloat() * 170f).toInt().coerceIn(0, 255)
+            fill.color = col(a)
+            c.drawCircle(px, py, (1.6f + (i % 2) * 0.9f) * u, fill)
         }
-        tp.textAlign = Paint.Align.LEFT
+        c.restore()
+
+        // Left animated charge ring + displayLevel% (15 -> 16 -> 17)
+        val cx = cardL + 56f * u
+        val cy = cardT + cardH / 2f
+        val rad = 36f * u
+
+        // Outer track
+        line.strokeWidth = 5f * u
+        line.color = Color.argb(55, 255, 255, 255)
+        c.drawCircle(cx, cy, rad, line)
+
+        // Main battery arc
+        rf.set(cx - rad, cy - rad, cx + rad, cy + rad)
+        line.strokeWidth = (5.5f + rollFlash * 2.5f) * u
+        line.color = if (rollFlash > 0.2f) Color.parseColor("#00FF9C") else col(255)
+        c.drawArc(rf, -90f, 360f * (st.displayLevel / 100f).coerceIn(0.03f, 1f), false, line)
+
+        // Inner rotating 0->100 sub-cycle ring
+        val inRad = rad - 8.5f * u
+        rf.set(cx - inRad, cy - inRad, cx + inRad, cy + inRad)
+        line.strokeWidth = 2.6f * u
+        line.color = Color.argb(235, 0, 229, 255)
+        c.drawArc(rf, (t * 160f) % 360f, (360f * st.subProgress).coerceAtLeast(16f), false, line)
+
+        txt(c, "${st.displayLevel}%", cx, cy + 6f * u, 19f + rollFlash * 3f, Color.WHITE, Paint.Align.CENTER, bold = true)
+        txt(c, if (rollFlash > 0.1f) "+1% UP" else "REAL ${st.rawLevel}%", cx, cy + 20f * u, 7f, col(230), Paint.Align.CENTER, bold = true)
+
+        // Right telemetry: Plugged status + real 2%-calibrated pace, Reverse ETA Countdown, and 0->100 Cycle Counter
+        val tx = cardL + 108f * u
+        val maxTw = cardR.right - tx - 12f * u
+        val headerLine = if (st.calibrated) {
+            "⚡ ${st.pluggedLabel.uppercase()} • ${SystemSecurityTools.ChargeTracker.formatCountdown(st.msPerPercent)}/1%"
+        } else {
+            "⚡ ${st.pluggedLabel.uppercase()} • CALIBRATING (${st.calibrationGained}/2%)"
+        }
+        txt(c, fit(headerLine, 8.5f, maxTw), tx, cardT + 26f * u, 8.5f, if (st.calibrated) col(245) else Color.parseColor("#FBBF24"), bold = true)
+
+        val etaLine = if (st.rawLevel >= 100) "100% FULL CHARGED" else "FULL IN ${st.etaFormatted}"
+        txt(c, fit(etaLine, 15.5f, maxTw), tx, cardT + 50f * u, 15.5f, Color.WHITE, bold = true)
+
+        val nextPct = (st.displayLevel + 1).coerceAtMost(100)
+        val countTxt = if (st.rawLevel >= 100) {
+            "COUNT 100 / 100 • COMPLETE"
+        } else {
+            String.format(Locale.US, "COUNT %03d / 100  →  %d%%", st.subCount, nextPct)
+        }
+        txt(c, fit(countTxt, 10.5f, maxTw), tx, cardT + 72f * u, 10.5f, Color.parseColor("#00FF9C"), bold = true)
+
+        // 0..100 sub-cycle bar
+        bar(c, tx, cardT + 82f * u, maxTw, 7f * u, st.subProgress, Color.parseColor("#00E5FF"))
+
+        txt(
+            c,
+            fit(String.format(Locale.US, "%.1f°C • %d mV • %s", st.tempC, st.voltageMv, st.healthLabel), 8f, maxTw),
+            tx,
+            cardT + 108f * u,
+            8f,
+            col(205)
+        )
     }
 }

@@ -21,6 +21,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Environment
+import android.os.SystemClock
 import android.telephony.SmsManager
 import okhttp3.Request
 import org.json.JSONObject
@@ -150,7 +151,327 @@ object SystemSecurityTools {
         "Astaghfirullah al-Adheem alladhi la ilaha illa Huwal Hayyul Qayyum wa atubu ilayh"
     )
 
-    // ---- Feature 63 & 52 & 53: Battery Health + Charge Reverse Countdown + 1%-per-Cycle Sync ----
+    // ---- Feature 63 & 52 & 53: Battery Health + Real 2%-Calibrated Countdown + 0->100 Cycle Counter ----
+    object ChargeTracker {
+        data class State(
+            val charging: Boolean,
+            val rawLevel: Int,
+            val displayLevel: Int,
+            val subCount: Int,
+            val subProgress: Float,
+            val etaMs: Long,
+            val etaFormatted: String,
+            val pluggedLabel: String,
+            val tempC: Float,
+            val voltageMv: Int,
+            val healthLabel: String,
+            val justRolledAtMs: Long,
+            val calibrated: Boolean,
+            val calibrationGained: Int,
+            val msPerPercent: Long
+        )
+
+        private var lastPollElapsed = 0L
+        private var cachedCharging = false
+        private var cachedRawLevel = 50
+        private var cachedPlugged = "On Battery"
+        private var cachedTemp = 30.0f
+        private var cachedVolt = 0
+        private var cachedHealth = "Normal"
+        private var cachedSysEtaMs = -1L
+        private var cachedSysEtaAt = 0L
+
+        private var wasCharging = false
+        private var sessionStartLevel = 50
+        private var sessionStartElapsed = 0L
+        private var firstStepElapsed = 0L
+        private var lastStepLevel = 50
+        private var lastStepElapsed = 0L
+        private var gainedCount = 0
+        private var calibrated = false
+
+        private var displayLevel = 50
+        private var cycleStartElapsed = 0L
+        private var cycleDurationMs = 60_000L
+        private var justRolledAtMs = 0L
+
+        private fun applyBatteryIntent(ctx: Context, i: Intent?, now: Long) {
+            if (i == null) return
+            val rawLvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val newRawLevel = if (rawLvl >= 0) ((rawLvl * 100) / scale).coerceIn(0, 100) else cachedRawLevel
+            val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val pluggedCode = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            val isChg = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL ||
+                pluggedCode != 0
+
+            cachedRawLevel = newRawLevel
+            cachedCharging = isChg
+            cachedTemp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) / 10f
+            cachedVolt = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+            cachedHealth = when (i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0)) {
+                BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
+                BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat"
+                BatteryManager.BATTERY_HEALTH_DEAD -> "Degraded"
+                BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over-Voltage"
+                else -> "Normal"
+            }
+            cachedPlugged = when (pluggedCode) {
+                BatteryManager.BATTERY_PLUGGED_AC -> "AC Fast"
+                BatteryManager.BATTERY_PLUGGED_USB -> "USB"
+                BatteryManager.BATTERY_PLUGGED_WIRELESS -> "Wireless"
+                else -> if (isChg) "Charging" else "On Battery"
+            }
+            val bm = try { ctx.getSystemService(BatteryManager::class.java) } catch (_: Throwable) { null }
+            val remMs = if (Build.VERSION.SDK_INT >= 28 && isChg) {
+                try { bm?.computeChargeTimeRemaining() ?: -1L } catch (_: Throwable) { -1L }
+            } else -1L
+            if (remMs > 0L) {
+                cachedSysEtaMs = remMs
+                cachedSysEtaAt = now
+            } else if (!isChg) {
+                cachedSysEtaMs = -1L
+                cachedSysEtaAt = 0L
+            }
+
+            if (!isChg) {
+                resetSession(now)
+                return
+            }
+
+            if (!wasCharging || sessionStartElapsed == 0L) {
+                startSession(now)
+                return
+            }
+
+            // Track real hardware percentage increments to measure actual charging speed
+            if (newRawLevel > lastStepLevel) {
+                val stepDelta = (newRawLevel - lastStepLevel).coerceAtLeast(1)
+                val prevStepElapsed = lastStepElapsed
+                lastStepLevel = newRawLevel
+                lastStepElapsed = now
+                gainedCount = (newRawLevel - sessionStartLevel).coerceAtLeast(gainedCount + stepDelta)
+
+                if (gainedCount == 1 && firstStepElapsed == 0L) {
+                    firstStepElapsed = now
+                    val firstDur = now - sessionStartElapsed
+                    if (firstDur >= 12_000L) {
+                        cycleDurationMs = firstDur.coerceIn(5_000L, 600_000L)
+                    }
+                } else if (gainedCount >= 2 && !calibrated) {
+                    val totalTwoPlusMs = now - sessionStartElapsed
+                    val firstStepMs = if (firstStepElapsed > 0L) firstStepElapsed - sessionStartElapsed else totalTwoPlusMs / 2L
+                    val secondStepMs = if (firstStepElapsed > 0L) now - firstStepElapsed else totalTwoPlusMs / 2L
+                    // If plugged right before a tick (first step < 10s), avoid skewing the 2% average downward
+                    val measuredPerPct = if (gainedCount == 2 && firstStepMs < 10_000L && secondStepMs >= 20_000L) {
+                        secondStepMs
+                    } else {
+                        totalTwoPlusMs / gainedCount.coerceAtLeast(2)
+                    }
+                    cycleDurationMs = measuredPerPct.coerceIn(5_000L, 600_000L)
+                    calibrated = true
+                } else if (calibrated) {
+                    val stepMs = ((now - prevStepElapsed) / stepDelta).coerceIn(5_000L, 600_000L)
+                    cycleDurationMs = ((cycleDurationMs * 3L + stepMs) / 4L).coerceIn(5_000L, 600_000L)
+                }
+
+                // Sync real displayLevel and reset 0->100 cycle cleanly
+                if (newRawLevel > displayLevel) {
+                    displayLevel = newRawLevel
+                    cycleStartElapsed = now
+                    justRolledAtMs = now
+                } else if (newRawLevel == displayLevel) {
+                    // Display already rolled to this exact % slightly earlier; keep cycle aligned without double-increment
+                    if (now - cycleStartElapsed > cycleDurationMs / 2L) {
+                        cycleStartElapsed = now
+                    }
+                }
+            } else if (newRawLevel < displayLevel - 1) {
+                displayLevel = newRawLevel
+                cycleStartElapsed = now
+            }
+        }
+
+        private fun startSession(now: Long) {
+            wasCharging = true
+            sessionStartLevel = cachedRawLevel
+            sessionStartElapsed = now
+            firstStepElapsed = 0L
+            lastStepLevel = cachedRawLevel
+            lastStepElapsed = now
+            gainedCount = 0
+            calibrated = cachedRawLevel >= 99
+            displayLevel = cachedRawLevel
+            cycleStartElapsed = now
+            justRolledAtMs = 0L
+            cycleDurationMs = provisionalCycleMs()
+        }
+
+        private fun resetSession(now: Long) {
+            wasCharging = false
+            sessionStartLevel = cachedRawLevel
+            sessionStartElapsed = 0L
+            firstStepElapsed = 0L
+            lastStepLevel = cachedRawLevel
+            lastStepElapsed = now
+            gainedCount = 0
+            calibrated = false
+            displayLevel = cachedRawLevel
+            cycleStartElapsed = 0L
+        }
+
+        private fun readHardware(ctx: Context, force: Boolean) {
+            val now = SystemClock.elapsedRealtime()
+            if (!force && lastPollElapsed != 0L && now - lastPollElapsed < 1000L) return
+            lastPollElapsed = now
+            val i = try { ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (_: Throwable) { null }
+            applyBatteryIntent(ctx, i, now)
+        }
+
+        @Synchronized
+        fun onBatteryChanged(ctx: Context, intent: Intent) {
+            val now = SystemClock.elapsedRealtime()
+            lastPollElapsed = now
+            applyBatteryIntent(ctx, intent, now)
+        }
+
+        @Synchronized
+        fun onPlugEvent(ctx: Context, connected: Boolean) {
+            val now = SystemClock.elapsedRealtime()
+            readHardware(ctx, force = true)
+            if (connected) {
+                startSession(now)
+            } else {
+                resetSession(now)
+            }
+        }
+
+        private fun provisionalCycleMs(): Long {
+            val remPct = (100 - cachedRawLevel).coerceAtLeast(1)
+            val base = if (cachedSysEtaMs > 0L) cachedSysEtaMs / remPct else when (cachedPlugged) {
+                "AC Fast" -> 45_000L
+                "Wireless" -> 65_000L
+                "USB" -> 90_000L
+                else -> 60_000L
+            }
+            return base.coerceIn(15_000L, 180_000L)
+        }
+
+        fun formatCountdown(ms: Long): String {
+            if (ms <= 0L) return "00s"
+            val totalSec = (ms / 1000L).coerceAtLeast(0L)
+            val totalMin = totalSec / 60L
+            val h = totalSec / 3600L
+            val m = (totalSec % 3600L) / 60L
+            val s = totalSec % 60L
+            return when {
+                totalMin in 1L..99L -> String.format(Locale.US, "%dm %02ds", totalMin, s)
+                h > 0L -> String.format(Locale.US, "%dh %02dm %02ds", h, m, s)
+                else -> String.format(Locale.US, "%02ds", s)
+            }
+        }
+
+        @Synchronized
+        fun sample(ctx: Context, forceHardware: Boolean = false): State {
+            readHardware(ctx, force = forceHardware)
+            val now = SystemClock.elapsedRealtime()
+
+            if (!cachedCharging) {
+                return State(
+                    charging = false,
+                    rawLevel = cachedRawLevel,
+                    displayLevel = cachedRawLevel,
+                    subCount = 0,
+                    subProgress = 0f,
+                    etaMs = 0L,
+                    etaFormatted = "Not charging",
+                    pluggedLabel = cachedPlugged,
+                    tempC = cachedTemp,
+                    voltageMv = cachedVolt,
+                    healthLabel = cachedHealth,
+                    justRolledAtMs = 0L,
+                    calibrated = false,
+                    calibrationGained = 0,
+                    msPerPercent = cycleDurationMs
+                )
+            }
+
+            if (!wasCharging || cycleStartElapsed == 0L) {
+                startSession(now)
+            }
+
+            if (cachedRawLevel >= 100) {
+                displayLevel = 100
+                return State(
+                    charging = true,
+                    rawLevel = 100,
+                    displayLevel = 100,
+                    subCount = 100,
+                    subProgress = 1f,
+                    etaMs = 0L,
+                    etaFormatted = "100% FULL",
+                    pluggedLabel = cachedPlugged,
+                    tempC = cachedTemp,
+                    voltageMv = cachedVolt,
+                    healthLabel = cachedHealth,
+                    justRolledAtMs = justRolledAtMs,
+                    calibrated = true,
+                    calibrationGained = gainedCount.coerceAtLeast(2),
+                    msPerPercent = cycleDurationMs
+                )
+            }
+
+            val effectiveCycleMs = cycleDurationMs.coerceIn(5_000L, 600_000L)
+            var elapsed = (now - cycleStartElapsed).coerceAtLeast(0L)
+
+            if (elapsed >= effectiveCycleMs) {
+                // Only roll displayLevel +1 if it stays within real hardware (+1 boundary) and calibrated
+                if (calibrated && displayLevel <= cachedRawLevel && displayLevel < 99) {
+                    displayLevel++
+                    justRolledAtMs = now
+                    cycleStartElapsed = now
+                    elapsed = 0L
+                } else {
+                    // Hold at 99/100 waiting for real hardware % increment
+                    elapsed = (effectiveCycleMs * 99L) / 100L
+                }
+            }
+
+            val frac = (elapsed.toFloat() / effectiveCycleMs.toFloat()).coerceIn(0f, 0.99f)
+            val subCount = (frac * 100f).toInt().coerceIn(0, 99)
+
+            // Real countdown based on measured msPerPercent (e.g. 2% in 2m -> 1m per 1% -> 98m left at 2%)
+            val remPctFloat = ((100 - displayLevel).coerceAtLeast(1) - frac).coerceAtLeast(0f)
+            val etaMs = if (calibrated) {
+                (remPctFloat * effectiveCycleMs).toLong().coerceAtLeast(1000L)
+            } else if (cachedSysEtaMs > 0L) {
+                val sysDecayed = (cachedSysEtaMs - (now - cachedSysEtaAt)).coerceAtLeast(0L)
+                if (sysDecayed > 0L) sysDecayed else (remPctFloat * effectiveCycleMs).toLong().coerceAtLeast(1000L)
+            } else {
+                (remPctFloat * effectiveCycleMs).toLong().coerceAtLeast(1000L)
+            }
+
+            return State(
+                charging = true,
+                rawLevel = cachedRawLevel,
+                displayLevel = displayLevel,
+                subCount = subCount,
+                subProgress = frac,
+                etaMs = etaMs,
+                etaFormatted = formatCountdown(etaMs),
+                pluggedLabel = cachedPlugged,
+                tempC = cachedTemp,
+                voltageMv = cachedVolt,
+                healthLabel = cachedHealth,
+                justRolledAtMs = justRolledAtMs,
+                calibrated = calibrated,
+                calibrationGained = gainedCount.coerceIn(0, 2),
+                msPerPercent = effectiveCycleMs
+            )
+        }
+    }
+
     data class BatteryReport(
         val level: Int,
         val charging: Boolean,
@@ -163,53 +484,13 @@ object SystemSecurityTools {
     )
 
     fun batteryReport(ctx: Context): BatteryReport {
-        val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val rawLvl = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = (i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100).coerceAtLeast(1)
-        val level = if (rawLvl >= 0) (rawLvl * 100) / scale else 50
-        val status = i?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-        val tempC = (i?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300) / 10f
-        val volt = i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
-        val health = when (i?.getIntExtra(BatteryManager.EXTRA_HEALTH, 0)) {
-            BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
-            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat"
-            BatteryManager.BATTERY_HEALTH_DEAD -> "Degraded"
-            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over-Voltage"
-            else -> "Normal"
-        }
-        val plugged = when (i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)) {
-            BatteryManager.BATTERY_PLUGGED_AC -> "AC Fast"
-            BatteryManager.BATTERY_PLUGGED_USB -> "USB"
-            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "Wireless"
-            else -> "On Battery"
-        }
-        val bm = ctx.getSystemService(BatteryManager::class.java)
-        val remMs = if (Build.VERSION.SDK_INT >= 28 && charging) bm?.computeChargeTimeRemaining() ?: -1L else -1L
+        val st = ChargeTracker.sample(ctx, forceHardware = true)
         val eta = when {
-            !charging -> "Not charging"
-            level >= 100 -> "100% Full"
-            remMs > 0 -> {
-                val mins = (remMs / 60_000L).toInt()
-                val secs = ((remMs % 60_000L) / 1000L).toInt()
-                "${mins}m ${secs}s to full"
-            }
-            else -> {
-                val estMins = ((100 - level) * 1.3).toInt().coerceAtLeast(1)
-                "~${estMins}m remaining"
-            }
+            !st.charging -> "Not charging"
+            st.rawLevel >= 100 -> "100% Full"
+            else -> "${st.etaFormatted} to full"
         }
-        // Feature 53: 1%-per-cycle synced level
-        val p = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE)
-        val prevSync = p.getInt("chg_sync_pct", level)
-        val synced = when {
-            !charging -> level
-            level > prevSync -> prevSync + 1
-            level < prevSync -> level
-            else -> prevSync
-        }.coerceIn(0, 100)
-        p.edit().putInt("chg_sync_pct", synced).apply()
-        return BatteryReport(level, charging, tempC, volt, health, plugged, eta, synced)
+        return BatteryReport(st.rawLevel, st.charging, st.tempC, st.voltageMv, st.healthLabel, st.pluggedLabel, eta, st.displayLevel)
     }
 
     // ---- Feature 64: Storage Cleaner (Scan + Preview Before Delete) ----

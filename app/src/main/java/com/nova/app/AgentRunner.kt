@@ -44,7 +44,7 @@ object AgentRunner {
     private fun runInner(ctx: Context, instruction: String): String {
         Memory.init(ctx)
         val p = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE)
-        val key = Crypto.dec(p.getString("k", "") ?: "")
+        val key = Keys.active(ctx)
         if (key.isEmpty()) return "FAIL: API key nahi mili"
         val user = (p.getString("u", "") ?: "").ifEmpty { "Boss" }
         val sys = Brain.agent(ctx, user)

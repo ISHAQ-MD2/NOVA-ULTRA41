@@ -105,7 +105,7 @@ object Trading {
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (jpeg != null) parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))))
         val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-        val r = GeminiRest.post(ctx, body)
+        val r = Keys.withAgent(16) { GeminiRest.post(ctx, body) }
         if (!r.ok) return null
         return try {
             val ps = JSONObject(r.text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")

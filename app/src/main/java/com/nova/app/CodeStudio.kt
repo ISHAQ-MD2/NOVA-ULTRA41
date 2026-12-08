@@ -54,7 +54,7 @@ object CodeStudio {
     private fun ask(ctx: Context, system: String, user: String): String? {
         val body = JSONObject().put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
-        val r = GeminiRest.post(ctx, body)
+        val r = Keys.withAgent(2) { GeminiRest.post(ctx, body) }
         if (!r.ok) return null
         return try { JSONObject(r.text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text") } catch (_: Exception) { null }
     }

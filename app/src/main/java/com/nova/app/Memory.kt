@@ -123,9 +123,12 @@ object Memory {
     fun contextBlock(ctx: Context): String {
         val now = SimpleDateFormat("EEEE, yyyy-MM-dd HH:mm", Locale.US).format(Date())
         val sb = StringBuilder("\n\nCURRENT DEVICE TIME: $now (${TimeZone.getDefault().id}).")
+        val onlyNova = NovaContacts.onlyNovaContacts(ctx)
+        sb.append("\n\nNOVA PRIVATE CONTACT LIST (strict mode=${if (onlyNova) "ON — ONLY use these numbers, NEVER search phone's 5000+ contacts" else "OFF"}):\n")
+        sb.append(NovaContacts.formatList(ctx).take(3500))
         val d = description(ctx).trim()
-        sb.append("\n\nUSER PROFILE & CONTACT BOOK (written by the user - names, numbers, notes):\n")
-        sb.append(if (d.isEmpty()) "(empty)" else d.take(4000))
+        sb.append("\n\nUSER PROFILE & NOTES (written by the user):\n")
+        sb.append(if (d.isEmpty()) "(empty)" else d.take(3000))
         try {
             val bi = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
             val lv = (bi?.getIntExtra("level", -1) ?: -1) * 100 / (bi?.getIntExtra("scale", 100) ?: 100).coerceAtLeast(1)

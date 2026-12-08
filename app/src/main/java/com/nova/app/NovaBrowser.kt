@@ -225,7 +225,7 @@ object NovaBrowser {
         catch (_: Exception) { "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36" }
         return d.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+\\s"), "")
     }
-    private fun desktopUa() = baseUa().replace(Regex("\\(Linux; Android[^)]*\\)"), "(X11; Linux x86_64)").replace(" Mobile", "")
+    private fun desktopUa() = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     fun setDesktop(t: Tab, on: Boolean) {
         t.desktop = on
@@ -323,6 +323,7 @@ object NovaBrowser {
                 return true
             }
             val sc = u.scheme ?: ""
+            if (sc == "whatsapp") return true
             return when (sc) {
                 "http", "https", "about", "data", "blob" -> false
                 "intent" -> {
@@ -564,6 +565,11 @@ object NovaBrowser {
         t.loading = true
         t.url = u
         t.insecureHttp = u.startsWith("http://", ignoreCase = true)
+        if (u.contains("web.whatsapp.com", ignoreCase = true) && !t.desktop) {
+            t.desktop = true
+            t.web.settings.userAgentString = desktopUa()
+            t.web.settings.useWideViewPort = true
+        }
         if (u == BrowserScripts.HOME_URL) {
             t.title = "NOVA Home"
             t.loading = false
@@ -1188,6 +1194,7 @@ object NovaBrowser {
                 "browser_look" -> look()
                 "browser_status" -> status()
                 "browser_profile" -> if (a.optString("name").isBlank()) ("Active: " + profileLabel()) else setProfile(a.optString("name"))
+                "whatsapp_web" -> waWebTool(ctx, a)
                 else -> "unknown browser tool: $name"
             }
         } catch (e: Exception) { "browser error: " + (e.message ?: e.javaClass.simpleName) }
@@ -1612,6 +1619,253 @@ object NovaBrowser {
             } catch (_: Throwable) {}
             main.postDelayed(this, 20_000L)
         }
+    }
+
+    // ------------------------------------------------------------------ WhatsApp Web in NOVA Browser
+    const val WA_WEB_URL = "https://web.whatsapp.com/"
+
+    fun openWhatsAppWebUi(ctx: Context): String {
+        init(ctx)
+        val existing = tabs.firstOrNull { it.url.contains("web.whatsapp.com", ignoreCase = true) }
+        ui {
+            if (existing != null) {
+                setTabActive(existing)
+                if (!existing.desktop) setDesktop(existing, true)
+            } else {
+                val t = newTab(null, true)
+                t.desktop = true
+                t.web.settings.userAgentString = desktopUa()
+                loadIntoTab(t, WA_WEB_URL)
+            }
+        }
+        openUi(ctx)
+        return "WhatsApp Web opened inside NOVA Browser (Desktop mode)"
+    }
+
+    private fun ensureWaWebTab(showVisible: Boolean): Tab? {
+        if (!ensureHost()) return null
+        val existing = tabs.firstOrNull { it.url.contains("web.whatsapp.com", ignoreCase = true) }
+        if (existing != null) {
+            ui {
+                setTabActive(existing)
+                if (!existing.desktop) setDesktop(existing, true)
+            }
+            if (showVisible && activity == null) openUi(app)
+            waitLoaded(existing, 8_000L)
+            return existing
+        }
+        val t = ui {
+            val nt = newTab(null, true)
+            nt.desktop = true
+            nt.web.settings.userAgentString = desktopUa()
+            loadIntoTab(nt, WA_WEB_URL)
+            nt
+        } ?: return null
+        if (showVisible && activity == null) openUi(app)
+        waitLoaded(t, 22_000L)
+        Thread.sleep(2000L)
+        return t
+    }
+
+    private fun waWebState(t: Tab): String {
+        val js = """
+            (function(){
+              var qr = document.querySelector('canvas[aria-label*="Scan"], [data-ref], [aria-label*="QR"]');
+              var side = document.querySelector('#pane-side, [aria-label="Chat list"]');
+              var hdr = document.querySelector('#main header span[title], #main header [dir="auto"]');
+              if (side) return 'LOGGED_IN|' + (hdr ? (hdr.innerText || hdr.getAttribute('title') || '') : '');
+              if (qr) return 'NEED_QR|Scan QR code or Link with phone number';
+              return 'LOADING|' + (document.title || '');
+            })()
+        """.trimIndent()
+        return evalSync(js, 5000L, t)
+    }
+
+    private fun waWebOpenChat(t: Tab, who: String): String {
+        val state = waWebState(t)
+        if (state.startsWith("NEED_QR")) return "NEED_QR"
+        val q = who.trim()
+        if (q.isEmpty()) return "CURRENT"
+        val jsSearch = """
+            (function(q){
+              var box = document.querySelector('[aria-label="Search input textbox"], div[contenteditable="true"][data-tab="3"], [role="textbox"][title*="Search"]');
+              if (!box) return 'NO_SEARCH';
+              box.focus();
+              document.execCommand('selectAll', false, null);
+              document.execCommand('insertText', false, q);
+              box.dispatchEvent(new InputEvent('input', {bubbles:true, data:q}));
+              return 'TYPED';
+            })(${JSONObject.quote(q)})
+        """.trimIndent()
+        val typed = evalSync(jsSearch, 4000L, t)
+        if (typed != "TYPED") return "NO_SEARCH"
+        Thread.sleep(1600L)
+        val jsPick = """
+            (function(q){
+              var rows = document.querySelectorAll('#pane-side [role="listitem"], #pane-side span[title]');
+              var ql = q.toLowerCase();
+              var best = null;
+              for (var i = 0; i < rows.length; i++) {
+                var txt = (rows[i].getAttribute('title') || rows[i].innerText || '').trim();
+                if (!txt) continue;
+                if (txt.toLowerCase().indexOf(ql) >= 0) { best = rows[i]; break; }
+                if (!best) best = rows[i];
+              }
+              if (!best) return 'NOT_FOUND';
+              ['mousedown','mouseup','click'].forEach(function(ev){ best.dispatchEvent(new MouseEvent(ev,{bubbles:true,cancelable:true,view:window})); });
+              return 'OPENED:' + (best.getAttribute('title') || best.innerText || '').slice(0,40);
+            })(${JSONObject.quote(q)})
+        """.trimIndent()
+        val res = evalSync(jsPick, 4000L, t)
+        Thread.sleep(900L)
+        return res
+    }
+
+    fun waWebTool(ctx: Context, a: JSONObject): String {
+        init(ctx)
+        val action = a.optString("action", "open").lowercase().trim()
+        val who = a.optString("who").trim()
+        val showUi = action == "open" || action == "login" || a.optBoolean("visible", false)
+        val t = ensureWaWebTab(showUi) ?: return "ERR: NOVA Browser tab open nahi ho saka (Overlay permission check karein)."
+
+        if (action == "open" || action == "login" || action == "status") {
+            val st = waWebState(t)
+            return when {
+                st.startsWith("LOGGED_IN") -> "OK: WhatsApp Web NOVA Browser ke andar logged in hai. Active chat: ${st.substringAfter('|').ifBlank { "Home" }}"
+                st.startsWith("NEED_QR") -> "WhatsApp Web khul gaya hai NOVA Browser mein — Link Device / QR scan ya phone number se ek baar login karein (session save rahega)."
+                else -> "WhatsApp Web load ho raha hai (${st.substringAfter('|')})."
+            }
+        }
+
+        val st = waWebState(t)
+        if (st.startsWith("NEED_QR")) {
+            ui { openUi(ctx) }
+            return "FAIL: WhatsApp Web login nahi hai — NOVA Browser mein WhatsApp Web khola hai, pehle QR / Link with phone number se login karein."
+        }
+
+        if (who.isNotEmpty()) {
+            val openRes = waWebOpenChat(t, who)
+            if (openRes == "NOT_FOUND" || openRes == "NO_SEARCH") {
+                return "FAIL: WhatsApp Web mein '$who' chat nahi mili ($openRes)."
+            }
+        }
+
+        return when (action) {
+            "read" -> {
+                val jsRead = """
+                    (function(){
+                      var hdr = document.querySelector('#main header span[title], #main header [dir="auto"]');
+                      var msgs = Array.from(document.querySelectorAll('#main div.message-in, #main div.message-out')).slice(-12);
+                      var out = [];
+                      for (var i=0;i<msgs.length;i++){
+                        var m = msgs[i];
+                        var dir = m.classList.contains('message-out') ? 'ME' : 'THEM';
+                        var txt = (m.querySelector('span.selectable-text')?.innerText || m.innerText || '').replace(/\s+/g,' ').trim();
+                        if (txt) out.push(dir + ': ' + txt.slice(0,240));
+                      }
+                      return JSON.stringify({chat: hdr ? (hdr.innerText || hdr.getAttribute('title') || '') : '', messages: out});
+                    })()
+                """.trimIndent()
+                val raw = evalSync(jsRead, 5000L, t)
+                try {
+                    val o = JSONObject(raw)
+                    val arr = o.optJSONArray("messages") ?: JSONArray()
+                    buildString {
+                        append("WhatsApp Web Chat: ${o.optString("chat")}\n")
+                        if (arr.length() == 0) append("(Koi visible message nahi mila)")
+                        else for (i in 0 until arr.length()) append(arr.getString(i)).append('\n')
+                    }.trim()
+                } catch (_: Exception) { raw }
+            }
+            "send" -> {
+                val msg = a.optString("message").trim()
+                if (msg.isEmpty()) return "FAIL: message text khali hai"
+                val jsSend = """
+                    (function(m){
+                      var inp = document.querySelector('#main div[contenteditable="true"][role="textbox"], #main footer div[contenteditable="true"]');
+                      if (!inp) return 'NO_INPUT';
+                      inp.focus();
+                      document.execCommand('selectAll', false, null);
+                      document.execCommand('insertText', false, m);
+                      inp.dispatchEvent(new InputEvent('input', {bubbles:true, data:m}));
+                      setTimeout(function(){
+                        var btn = document.querySelector('#main button[aria-label="Send"], #main span[data-icon="send"]');
+                        if (btn) btn.click();
+                      }, 250);
+                      return 'SENT';
+                    })(${JSONObject.quote(msg)})
+                """.trimIndent()
+                val r = evalSync(jsSend, 5000L, t)
+                if (r == "SENT") "OK: WhatsApp Web par message bhej diya -> $who" else "FAIL: WhatsApp Web chat input nahi mila ($r)"
+            }
+            "voice" -> {
+                val speakText = a.optString("speak_text").ifBlank { a.optString("message") }.trim()
+                if (speakText.isEmpty()) return "FAIL: voice note ke liye speak_text dein"
+                val f = TtsFile.synth(ctx, speakText, 45_000L, preferWavForSpeaker = false)
+                    ?: return "FAIL: Voice audio file create nahi ho saki"
+                sendFileInWaWeb(t, f, "OK: NOVA ne apni voice note create karke WhatsApp Web par bhej di -> $who")
+            }
+            "media" -> {
+                val q = a.optString("file").ifBlank { a.optString("query") }.trim()
+                val f = NFiles.resolve(ctx, q)
+                    ?: Media.find(ctx, a.optString("kind", "photo"), q, 1).firstOrNull()?.let { item ->
+                        val tmp = File(ctx.cacheDir, item.name.ifBlank { "upload.bin" })
+                        ctx.contentResolver.openInputStream(item.uri)?.use { inp -> tmp.outputStream().use { out -> inp.copyTo(out) } }
+                        tmp
+                    }
+                    ?: return "FAIL: File/media nahi mili ($q)"
+                sendFileInWaWeb(t, f, "OK: '${f.name}' WhatsApp Web par share ho gayi -> $who")
+            }
+            "call" -> {
+                val video = a.optBoolean("video", false)
+                val jsCall = """
+                    (function(isVid){
+                      var sel = isVid ? '#main header [aria-label*="Video"], #main header [data-icon*="video"]' : '#main header [aria-label*="Voice"], #main header [aria-label*="Audio"], #main header [data-icon*="call"]';
+                      var b = document.querySelector(sel);
+                      if (!b) return 'NO_CALL_BTN';
+                      b.click();
+                      return 'CALLED';
+                    })(${if (video) "true" else "false"})
+                """.trimIndent()
+                val r = evalSync(jsCall, 4000L, t)
+                if (r == "CALLED") "OK: WhatsApp Web ${if (video) "video" else "voice"} call start ho gayi ($who)"
+                else "FAIL: WhatsApp Web par call button nahi mila (browser WebRTC/Desktop call restricted ho sakti hai — native app whatsapp_call use karein)."
+            }
+            else -> "Action: open, status, read, send, voice, media, call"
+        }
+    }
+
+    private fun sendFileInWaWeb(t: Tab, file: File, successMsg: String): String {
+        presetFiles = listOf(file)
+        val jsAttach = """
+            (function(){
+              var a = document.querySelector('#main footer [aria-label="Attach"], #main footer [data-icon="plus"], #main footer [data-icon="clip"]');
+              if (!a) return 'NO_ATTACH';
+              a.click();
+              return 'ATTACH_OPENED';
+            })()
+        """.trimIndent()
+        val r1 = evalSync(jsAttach, 4000L, t)
+        if (r1 != "ATTACH_OPENED") {
+            presetFiles = emptyList()
+            return "FAIL: WhatsApp Web attach button nahi mila ($r1)"
+        }
+        Thread.sleep(700L)
+        val clickedDoc = click("Document", true)
+        if (clickedDoc.contains("not found", true)) {
+            click("Photos", true)
+        }
+        Thread.sleep(1600L)
+        val jsSendMedia = """
+            (function(){
+              var b = document.querySelector('[aria-label="Send"], span[data-icon="send"]');
+              if (!b) return 'NO_SEND';
+              b.click();
+              return 'SENT';
+            })()
+        """.trimIndent()
+        val r2 = evalSync(jsSendMedia, 5000L, t)
+        return if (r2 == "SENT") successMsg else "File attached in WhatsApp Web — click Send ($r2)"
     }
 }
 

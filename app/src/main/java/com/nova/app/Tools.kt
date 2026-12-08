@@ -11,9 +11,11 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
+import android.util.Base64
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -33,6 +35,17 @@ object Tools {
 
     /** LiveClient yahan apna "image bhejo" function lagata hai (look_screen / look_photo ke liye). */
     @Volatile var imageSink: ((ByteArray) -> Unit)? = null
+    @Volatile private var lastDetectedWaLang = ""
+
+    fun isScreenVisionEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences("nova", Context.MODE_PRIVATE).getBoolean("screen_vision", true)
+
+    fun setScreenVisionEnabled(ctx: Context, enabled: Boolean, reason: String = "") {
+        ctx.getSharedPreferences("nova", Context.MODE_PRIVATE).edit()
+            .putBoolean("screen_vision", enabled)
+            .putString("screen_vision_reason", reason)
+            .apply()
+    }
 
     fun declarations(blocking: Boolean = false): JSONArray { this.blocking = blocking; return build() }
 
@@ -62,7 +75,7 @@ object Tools {
         .put(fn("find_files", "List recent gallery items or Download-folder files matching a name.", props("kind" to s("photo, video, audio or file"), "query" to s("Part of the file name, may be empty")), listOf("kind")))
         .put(fn("whatsapp_status", "Post a photo/video from the gallery as WhatsApp status.", props("kind" to s("photo or video"), "query" to s("Part of file name; empty = latest"), "business" to b(BIZ)), listOf("kind")))
         .put(fn("ask_gemini", "Open the Gemini app, type a prompt, wait and return Gemini's reply text.", props("prompt" to s("What to ask Gemini")), listOf("prompt")))
-        .put(fn("termux_run", "Run a shell command in Termux and get its output/error.", props("command" to s("Shell command"), "visible" to b("true to show the Termux window")), listOf("command")))
+        .put(fn("termux_run", "Agent 17 (Termux Only): Strictly run a shell command in Termux and return ONLY its exact output/error.", props("command" to s("Shell command"), "visible" to b("true to show the Termux window")), listOf("command")))
         .put(fn("copy_to_clipboard", "Copy text to the phone clipboard.", props("text" to s("Text")), listOf("text")))
         .put(fn("look_screen", "Take a screenshot and show it to you so you can describe what is on screen."))
         .put(fn("look_photo", "Show you a photo from the gallery so you can describe it.", props("query" to s("Part of file name; empty = latest photo"))))
@@ -90,9 +103,8 @@ object Tools {
         .put(fn("calendar_events", "Read the user's calendar events for the next N days.", props("days" to n("default 7"))))
         .put(fn("calendar_add", "Open the Calendar app with a new event filled in (user presses Save).", props("title" to s("Event title"), "start" to s("Start time as YYYY-MM-DD HH:mm (local)"), "minutes" to n("Duration, default 60"), "location" to s("Optional")), listOf("title", "start")))
         .put(fn("email_compose", "Open the email app with a ready draft (user presses Send).", props("to" to s("Recipient email"), "subject" to s("Subject"), "body" to s("Body")), listOf("subject", "body")))
-        .put(fn("whatsapp_voice", "Send a WhatsApp VOICE MESSAGE. mode='real' (default unless user set TTS as default): the user speaks it themselves - NOVA stops her own mic/call-mode, holds WhatsApp's own mic button and the user talks for 'seconds'. mode='tts' or speak_text given: NOVA synthesizes 'speak_text' to an audio FILE in her own memory first (never touches the live mic) and sends that file as a normal WhatsApp audio attachment - always exact and reliable. Before calling mode=real, tell the user in one short sentence what will happen and wait for that to finish.",
-            props("who" to s(WHO), "seconds" to n("real mode: how long to record when the user speaks, 3-55, default 10"), "speak_text" to s("tts mode: exact text NOVA should say as the voice note"), "mode" to s("'real' or 'tts'; if omitted, speak_text given -> tts, else the user's saved default voice mode"), "business" to b(BIZ)), listOf("who")))
-        .put(fn("go_to_sleep", "Stop listening and go idle until the user says NOVA again (use when the user says chup ho jao / baad mein baat karte hain / sleep)."))
+        .put(fn("whatsapp_voice", "Send a WhatsApp voice message ONCE per user request (NEVER call twice in a row for the same request). mode='tts': NOVA creates her own real human Gemini voice audio file internally and sends it directly to the WhatsApp chat WITHOUT clicking WhatsApp's mic button (use when user says 'tts wali voice karo', 'tts mein bhejo', or 'apni awaz mein voice create karke bhej do'). mode='whatsapp': NOVA opens chat, holds WhatsApp's own Voice mic button, and speaks aloud in NOVA's real voice (use when user says 'whatsapp par voice karo'). mode='real': user speaks themselves for 'seconds' while NOVA holds the mic button.",
+            props("who" to s(WHO), "mode" to s("'tts' (internal voice file sent to chat, NO mic button click), 'whatsapp' (WhatsApp's own mic button + NOVA voice), or 'real' (owner's own voice)"), "speak_text" to s("Exact full Urdu/Hinglish/English speech NOVA should say in 'tts' or 'whatsapp' mode"), "target_seconds" to n("Requested duration in seconds (e.g. 60 for 1 minute, 30 for 30s; omit or 0 for natural length)"), "seconds" to n("real mode only: how long owner speaks, 3-55, default 10"), "business" to b(BIZ)), listOf("who")))
         .put(fn("get_battery", "Get the phone battery percent and whether it is charging."))
         .put(fn("analyze_candles", "Trading: fetch real candles (crypto pair like BTCUSDT, ETHUSDT) and analyse EMA, RSI, candle patterns, support/resistance. Returns SIGNAL UP/DOWN/WAIT with reasons. Analysis only, never guaranteed.", props("symbol" to s("Pair such as BTCUSDT"), "interval" to s("1m,5m,15m,1h,4h,1d; default 15m")), listOf("symbol")))
         .put(fn("analyze_chart", "Trading: take a screenshot of the chart currently on screen (TradingView, broker app...) and analyse its candles. Only when the user asks to look at a chart.", props("note" to s("Optional hint such as pair/timeframe"))))
@@ -131,11 +143,97 @@ object Tools {
         .put(fn("browser_look", "Take a picture of the page in NOVA's browser and look at it (live voice mode only)."))
         .put(fn("browser_status", "Status of NOVA's browser: window mode, tabs, current page, media state, recent downloads."))
         .put(fn("browser_profile", "Switch/see which saved login-set NOVA's browser uses: 'me' (the user's own accounts) or 'nova' (NOVA's own separate accounts). Empty name = just tell which is active. Switching closes all tabs.", props("name" to s("'me', 'nova' or empty"))))
+        .put(fn("call_and_ask", "Call a contact on SIM/local or WhatsApp, wait for them to answer, speak a question/message over speakerphone, optionally listen for their reply and report back. Use for 'Sajid ko call karke poocho college jaoge ya nahi'.",
+            props("who" to s(WHO), "channel" to s("'sim', 'whatsapp', or 'whatsapp_business'; default 'sim'"), "message_to_ask" to s("Exact greeting/question NOVA should speak when the person picks up"), "capture_reply" to b("true to listen ~8s for caller's answer and return it (default true)"), "hangup_after" to b("true to end call after getting the reply (default false)"), "video" to b("true for WhatsApp video call")),
+            listOf("who", "message_to_ask")))
+        .put(fn("call_converse", "Call a contact on SIM/local or WhatsApp and have a LIVE continuous multi-turn voice conversation with them in NOVA's human voice until the goal/topic is complete, while pausing owner mic listening so NOVA only listens to the caller.",
+            props("who" to s(WHO), "channel" to s("'sim', 'whatsapp', or 'whatsapp_business'; default 'sim'"), "topic_or_goal" to s("Topic, questions, or full instruction NOVA should talk through live with the caller"), "max_turns" to n("Max back-and-forth turns, default 8"), "hangup_after" to b("true to politely hang up after finishing the conversation (default true)"), "video" to b("true for WhatsApp video call")),
+            listOf("who", "topic_or_goal")))
+        .put(fn("speak_in_call", "Speak a sentence over speakerphone during an active ongoing SIM or WhatsApp call.", props("message" to s("Exact sentence to speak aloud")), listOf("message")))
+        .put(fn("end_call", "End or cancel the active SIM or WhatsApp call.", JSONObject()))
+        .put(fn("set_call_rule", "Configure automatic incoming call answering/screening for SIM and WhatsApp calls. Use who='*' for all incoming calls or contact name/number like 'Sajid'.",
+            props("who" to s("'*' for any incoming call, or contact name / phone number"), "channel" to s("'any' (SIM + WhatsApp), 'sim', or 'whatsapp'"), "mode" to s("'ask_and_hangup' (answer, ask what work/reason, listen, tell owner & cancel), 'speak_and_hangup' (answer, tell caller speak_text and cancel), or 'decline_and_message'"), "speak_text" to s("Exact Urdu/Hinglish sentence NOVA speaks to the caller"), "hangup_after" to b("true to automatically end the call after speaking/asking (default true)"), "once_only" to b("true to run only on the next matching call (default false)")),
+            listOf("who", "mode")))
+        .put(fn("list_call_rules", "List all active incoming call auto-answer / screening rules.", JSONObject()))
+        .put(fn("clear_call_rule", "Remove an incoming call rule by id/name, or pass 'all' to clear every rule.", props("target" to s("Rule id, contact name, or 'all'")), listOf("target")))
+        .put(fn("set_screen_vision", "NOVA's own choice: turn screenshot/camera screen vision OFF when net is slow or screen isn't needed (voice only), or ON when needed.",
+            props("enabled" to b("true to enable screen image viewing, false to pause screen images"), "reason" to s("Short reason, e.g. slow net or user request")), listOf("enabled")))
+        .put(fn("whatsapp_translate_chat", "Read & translate the currently open WhatsApp chat messages OR newest incoming WhatsApp voice note audio (e.g. Arabic/Persian/English -> Urdu/Hinglish).",
+            props("mode" to s("'auto', 'voice', or 'text' (default auto)"), "target_lang" to s("Target language for the owner, default 'Urdu/Hinglish'")), emptyList()))
+        .put(fn("whatsapp_translate_reply", "Translate NOVA/owner's reply into a foreign language (e.g. Arabic) and send it on WhatsApp as text or real Gemini human voice audio.",
+            props("who" to s(WHO), "reply_text" to s("What owner wants to reply"), "target_lang" to s("Target language e.g. Arabic; empty = last detected sender language"), "as_voice" to b("true to send as spoken Gemini voice audio file, false for text"), "business" to b(BIZ)), listOf("who", "reply_text")))
+        .put(fn("nova_contact_save", "Save a contact into NOVA's numbered Private Contact Book (Nam, Number, Kya lagta hai / relation like Bro, Dost, 2 number). If number or name is omitted while looking at a chat/number screen, set from_screen=true so NOVA reads the name & phone number from the screen/WhatsApp contact info and saves it!",
+            props("name" to s("Contact display name (e.g. Sajid, ISHAQ); optional if reading from screen"), "number" to s("Phone number; optional if reading from current screen/chat"), "relation" to s("Kya lagta hai / tag (e.g. Bro, 2 number, Dost, Cousin)"), "from_screen" to b("true if user says 'is chat/number ko save kar lo'")), emptyList()))
+        .put(fn("nova_contact_edit", "Edit an existing contact in NOVA's Private Contact Book by #index (1, 2...), name, relation, or number.",
+            props("target" to s("#index like '1', or current name/relation/number"), "new_name" to s("New name (optional)"), "new_number" to s("New phone number (optional)"), "new_relation" to s("New relation / kya lagta hai (optional)")), listOf("target")))
+        .put(fn("nova_contact_delete", "Delete a contact from NOVA's Private Contact Book by #index (1, 2...), name, relation, or number.",
+            props("target" to s("#index like '1', or name/relation/number to delete")), listOf("target")))
+        .put(fn("nova_contact_list", "Show all numbered contacts saved in NOVA's Private Contact Book and whether phonebook skip mode is ON.", JSONObject()))
+        .put(fn("delegate_to_agent", "Agent 1 (Main) delegates a task to any specialist agent (2:Code, 3:Files, 4:Browser/YouTube, 5:Status, 6:Media, 7:Memory, 8:Gemini, 9:Clock, 10:Settings/Maps, 11:WhatsApp, 12:ZipFixer, 13:GitHub/Actions, 14:DeployOps, 15:ApkBugScan, 16:Trading, 17:TermuxOnly).",
+            props("agent" to s("Agent number (1-17) or name (code, files, browser, status, media, memory, gemini, clock, settings, whatsapp, zip, github, deploy, bug, trading, termux)"), "task" to s("Complete task instruction or Termux command for that specialist agent")), listOf("agent", "task")))
+        .put(fn("agent_status", "Show live status (WORKING / FREE / OFF) of all 17 NOVA agents and their active tasks.", JSONObject()))
+        .put(fn("agent_toggle", "Turn a specialist agent (1-17) ON or OFF.", props("agent" to s("Agent number 1-17 or name"), "enabled" to b("true for ON/FREE, false for OFF")), listOf("agent", "enabled")))
+        .put(fn("file_manage", "Agent 3 (Files): create/write, read, rename, unzip, or zip files/folders in NOVA-FILES or Download.",
+            props("action" to s("create, read, rename, unzip, or zip"), "path" to s("File or folder path/name"), "content" to s("Text content when creating/writing"), "new_name" to s("New filename/zip name")), listOf("action", "path")))
+        .put(fn("whatsapp_web", "Agent 11 (WhatsApp Web inside NOVA Browser): login/open web.whatsapp.com in desktop mode, check status, read messages, send text, create & send voice note, attach media/file, or start call.",
+            props("action" to s("open, login, status, read, send, voice, media, or call"), "who" to s("Contact name or number (optional for open/status)"), "message" to s("Message text for send"), "speak_text" to s("Exact text for voice mode"), "file" to s("File/media query for media mode"), "video" to b("true for video call"), "visible" to b("true to show NOVA Browser visibly")), listOf("action")))
+        .put(fn("zip_fix_project", "Agent 12 (Zip Doctor): finds downloaded .zip, extracts & reads ALL files (100+), finds & fixes syntax/code errors with Gemini, replaces old author/brand name & phone number with owner's name & number, renames matching files, and builds a new renamed .zip inside the same Download/source folder.",
+            props("zip_query" to s("Zip filename or part of name; empty = newest .zip in Download/NOVA-FILES"), "instruction" to s("Optional extra error/edit instructions"), "old_name" to s("Optional old author/brand name to remove"), "old_number" to s("Optional old phone number to remove"), "new_name" to s("Owner/brand name (default saved user name)"), "new_number" to s("Owner phone number (default saved contact)"), "new_zip_name" to s("Optional output zip name"), "fix_code_errors" to b("true to run syntax + Gemini bug fixes (default true)")), emptyList()))
+        .put(fn("github_agent", "Agent 13 (GitHub & Actions): push code project to GitHub via Termux (git/gh) or GitHub REST API, create & run GitHub Actions workflow (.github/workflows/nova_ci.yml), check run status, or open GitHub Actions in NOVA Browser.",
+            props("action" to s("push, create_action, run_action, status, or open_actions"), "repo_name" to s("Repository name or owner/repo"), "local_dir" to s("Local project folder path (optional)"), "workflow_file" to s("Workflow filename, default nova_ci.yml"), "workflow_command" to s("Optional custom shell command to execute in GitHub Actions")), listOf("action")))
+        .put(fn("apk_bug_scan", "Agent 15 (APK Bug Auditor): scans ONLY NOVA APK's own internal crashes, runtime errors, permissions & failed tasks, and writes report into NOVA-FILES/bug_reports/. Does NO other action.", JSONObject()))
         .put(fn("wait", "Wait a few seconds for a screen to load.", props("seconds" to n("1 to 8")), listOf("seconds")))
 
+    private val NO_UNLOCK_TOOLS = setOf(
+        "unlock_screen", "lock_screen", "get_battery", "get_time", "weather", "prayer_times",
+        "show_emotion", "remember", "recall", "list_tasks", "cancel_task", "notify_user",
+        "music_play", "music_control", "playlist_add", "playlist_show", "playlist_play",
+        "get_news", "fetch_page", "analyze_candles", "watch_candles", "wait",
+        "clip_list", "backup_now", "browser_media", "browser_status", "find_contact", "find_files",
+        "set_call_rule", "list_call_rules", "clear_call_rule", "end_call", "speak_in_call",
+        "set_screen_vision", "nova_contact_edit", "nova_contact_delete", "nova_contact_list",
+        "agent_status", "agent_toggle", "apk_bug_scan", "zip_fix_project", "github_agent", "file_manage"
+    )
+
+    private fun ensureScreenReady(ctx: Context, name: String): String? {
+        if (name in NO_UNLOCK_TOOLS) return null
+        if (Unlocker.isScreenOn(ctx) && !Unlocker.isLocked(ctx)) return null
+        Unlocker.wake(ctx, 30_000L)
+        if (!Unlocker.isLocked(ctx)) {
+            Thread.sleep(350)
+            return null
+        }
+        val res = Unlocker.unlock(ctx)
+        Memory.log("auto-unlock", "$name -> $res")
+        if (Unlocker.isLocked(ctx)) {
+            return "FAIL: Screen locked hai ($res). Settings > Screen Lock PIN / Password mein apna PIN/password save karein."
+        }
+        Thread.sleep(350)
+        return null
+    }
+
     fun execute(ctx: Context, name: String, a: JSONObject): String =
-        try { run(ctx, name, a).also { Memory.log("tool", "$name ${a.toString().take(160)} -> ${it.take(120)}") } }
-        catch (e: Exception) { "error: ${e.message}" }
+        try {
+            val block = ensureScreenReady(ctx, name)
+            if (block != null) block
+            else {
+                val agentId = NovaAgents.agentForTool(name)
+                if (name != "agent_toggle" && name != "agent_status" && !NovaAgents.isEnabled(ctx, agentId)) {
+                    "OFF: ${NovaAgents.byId(agentId).title} abhi OFF hai — Agents Hub mein ON karein."
+                } else {
+                    val label = "$name ${a.optString("who", a.optString("query", a.optString("repo_name", a.optString("zip_query"))))}".trim()
+                    NovaAgents.startWork(agentId, label)
+                    var out = ""
+                    try {
+                        out = Keys.withAgent(agentId) { run(ctx, name, a) }
+                        Memory.log("tool", "$name ${a.toString().take(160)} -> ${out.take(120)}")
+                        out
+                    } finally {
+                        NovaAgents.finishWork(agentId, out.ifEmpty { "done" })
+                    }
+                }
+            }
+        } catch (e: Exception) { "error: ${e.message}" }
 
     // ---------- helpers ----------
     private const val NO_ACC = "Accessibility service ON nahi hai. User se kaho NOVA Setup mein ON kare."
@@ -211,6 +309,21 @@ object Tools {
         if (w.isEmpty()) return Who(err = "kisko? naam batao")
         val digits = w.filter { it.isDigit() }
         if (w.none { it.isLetter() } && digits.length >= 7) return Who(w, normalize(ctx, w))
+
+        // 1. Check NOVA's curated Private Contact Book FIRST (matches Name, Relation "Kya lagta hai" like "Bro"/"2 number", or digits)
+        val novaHits = NovaContacts.findMatches(ctx, w)
+        if (novaHits.size == 1) {
+            val c = novaHits[0]
+            return Who(c.name, normalize(ctx, c.number))
+        }
+        if (novaHits.size > 1) {
+            val choices = novaHits.take(6).joinToString("; ") { c ->
+                "${c.name}${if (c.relation.isNotEmpty()) " (${c.relation})" else ""} (${c.number})"
+            }
+            return Who(err = "NOVA contact list mein '$w' ke kai contacts mile: $choices. User se poochho kis ko.")
+        }
+
+        // 2. Fallback to manual lines in Profile Description if user wrote any there
         val key = w.lowercase()
         for (line in Memory.description(ctx).lines()) {
             if (line.lowercase().contains(key)) {
@@ -218,6 +331,12 @@ object Tools {
                 if (m != null) return Who(w, normalize(ctx, m.value))
             }
         }
+
+        // 3. Strict 5000+ phonebook isolation: stop immediately and close the task when onlyNovaContacts is ON!
+        if (NovaContacts.onlyNovaContacts(ctx)) {
+            return Who(err = "NOVA contact list mein '$w' ka number nahi mila. Sirf NOVA Contacts ON hai (phone ke 5000+ contacts skip kiye gaye). Task close kar diya gaya — user ko batayein ke '$w' ka number nahi mila, NOVA Contacts mein add kar dein.")
+        }
+
         val hits = phoneContacts(ctx, w)
         if (hits.isEmpty()) return Who(err = "'$w' ka number contact book aur phone contacts mein nahi mila. User se number poochho.")
         val byNum = LinkedHashMap<String, String>()
@@ -303,13 +422,79 @@ object Tools {
                 }
                 if (ok) "done" else "failed"
             }
-            "call" -> call(ctx, a.optString("who"))
+            "call" -> {
+                val who = a.optString("who")
+                val res = call(ctx, who)
+                if (res.startsWith("calling")) {
+                    Thread {
+                        val lc = LiveService.liveClient
+                        if (CallAssistant.waitForConnect(ctx, false, 24_000L)) {
+                            lc?.pauseForExternalCall(who)
+                            CallAssistant.waitUntilCallEndsAndResume(ctx, lc, "")
+                        }
+                    }.also { it.isDaemon = true; it.start() }
+                }
+                res
+            }
+            "call_and_ask" -> callAndAsk(ctx, a)
+            "call_converse" -> callConverse(ctx, a)
+            "speak_in_call" -> speakInCall(ctx, a.optString("message"))
+            "end_call" -> if (CallAssistant.endAnyCall(ctx)) "OK: call band kar di gayi." else "WARNING: koi active call band karne ke liye button nahi mila."
+            "set_call_rule" -> setCallRule(ctx, a)
+            "list_call_rules" -> listCallRules(ctx)
+            "clear_call_rule" -> CallAssistant.removeRule(ctx, a.optString("target", "all"))
+            "set_screen_vision" -> {
+                val en = a.optBoolean("enabled", true)
+                val why = a.optString("reason", if (en) "needed" else "net slow / voice only")
+                setScreenVisionEnabled(ctx, en, why)
+                if (en) "OK: Screen vision ON ($why)." else "OK: Screen vision OFF ($why) - ab sirf voice baat hogi jab tak zaroorat na ho."
+            }
+            "whatsapp_translate_chat" -> waTranslateChat(ctx, a)
+            "whatsapp_translate_reply" -> waTranslateReply(ctx, a)
+            "nova_contact_save" -> saveNovaContact(ctx, a)
+            "nova_contact_edit" -> NovaContacts.edit(
+                ctx,
+                a.optString("target"),
+                a.optString("new_name").takeIf { it.isNotBlank() },
+                a.optString("new_number").takeIf { it.isNotBlank() },
+                if (a.has("new_relation")) a.optString("new_relation") else null
+            ).second
+            "nova_contact_delete" -> NovaContacts.delete(ctx, a.optString("target")).second
+            "nova_contact_list" -> "Filter: ${if (NovaContacts.onlyNovaContacts(ctx)) "ONLY NOVA Contacts (5000+ skipped)" else "All Contacts"}\n" + NovaContacts.formatList(ctx)
+            "delegate_to_agent" -> NovaAgents.delegate(ctx, a.optString("agent"), a.optString("task"))
+            "agent_status" -> NovaAgents.formatStatus(ctx)
+            "agent_toggle" -> {
+                val sp = NovaAgents.find(a.optString("agent")) ?: return "FAIL: Agent nahi mila"
+                val en = a.optBoolean("enabled", true)
+                NovaAgents.setEnabled(ctx, sp.id, en)
+                "OK: ${sp.title} ab ${if (en) "ON (FREE)" else "OFF"} hai."
+            }
+            "file_manage" -> ZipDoctor.fileManage(ctx, a)
+            "whatsapp_web" -> NovaBrowser.waWebTool(ctx, a)
+            "zip_fix_project" -> ZipDoctor.process(ctx, a)
+            "github_agent" -> GitHubAgent.run(ctx, a)
+            "apk_bug_scan" -> ApkBugAuditor.scanAndWriteReport(ctx, "manual")
             "find_contact" -> {
                 val r = resolve(ctx, a.optString("name"))
                 if (r.err != null) r.err else "${r.name}: +${r.num}"
             }
             "whatsapp_send" -> waSend(ctx, a)
-            "whatsapp_call" -> waCall(ctx, a)
+            "whatsapp_call" -> {
+                val who = a.optString("who")
+                val res = waCall(ctx, a)
+                if (res.startsWith("calling")) {
+                    Thread {
+                        Keys.withAgent(11) {
+                            val lc = LiveService.liveClient
+                            if (CallAssistant.waitForConnect(ctx, true, 24_000L)) {
+                                lc?.pauseForExternalCall(who)
+                                CallAssistant.waitUntilCallEndsAndResume(ctx, lc, "")
+                            }
+                        }
+                    }.also { it.isDaemon = true; it.start() }
+                }
+                res
+            }
             "send_media" -> sendMedia(ctx, a)
             "find_files" -> {
                 val l = Media.find(ctx, a.optString("kind", "photo"), a.optString("query"), 8)
@@ -334,13 +519,27 @@ object Tools {
             }
             "look_screen" -> {
                 val sink = imageSink ?: return "look_screen sirf live voice mode mein chalta hai"
+                if (!isScreenVisionEnabled(ctx)) {
+                    val rsn = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE).getString("screen_vision_reason", "") ?: ""
+                    return "Screen vision abhi OFF hai (${rsn.ifBlank { "voice-only mode" }}). Bina screen dekhe baat jaari rakho, ya zaroorat ho to set_screen_vision(enabled=true) chalao."
+                }
+                if (Net.isSlow(ctx)) {
+                    setScreenVisionEnabled(ctx, false, "auto paused: ${Net.speedLabel(ctx)}")
+                    return "INFO: Net slow lag raha hai (${Net.speedLabel(ctx)}), is liye bandwidth bachane ke liye screen vision auto-OFF kar di gayi — sirf voice baat jaari hai."
+                }
                 if (acc == null) return NO_ACC
                 val bmp = acc.takeBitmap() ?: return "screenshot nahi le paya (Android 11+ aur Accessibility ON chahiye)"
-                sink(Media.jpeg(bmp, 800)); Thread.sleep(800)
+                sink(Media.jpeg(bmp, 720)); Thread.sleep(800)
                 "screen ki tasveer bhej di gayi - ab usse dekh kar batao kya kya hai"
             }
             "look_photo" -> {
                 val sink = imageSink ?: return "look_photo sirf live voice mode mein chalta hai"
+                if (!isScreenVisionEnabled(ctx)) {
+                    return "Screen vision OFF hai. Pehle set_screen_vision(enabled=true) chalao."
+                }
+                if (Net.isSlow(ctx)) {
+                    return "INFO: Net slow hai (${Net.speedLabel(ctx)}), photo upload skip ki taake awaaz na ruke."
+                }
                 val pic = Media.find(ctx, "photo", a.optString("query"), 1).firstOrNull() ?: return "photo nahi mili (gallery permission dekho)"
                 val jpg = Media.jpegFromUri(ctx, pic.uri) ?: return "photo khul nahi paayi"
                 sink(jpg); Thread.sleep(800)
@@ -451,11 +650,6 @@ object Tools {
             }
             "read_clipboard" -> readClipboardRetry(ctx)
             "whatsapp_voice" -> waVoice(ctx, a)
-            "go_to_sleep" -> {
-                val c = LiveService.liveClient
-                Handler(Looper.getMainLooper()).postDelayed({ c?.enterPassive() }, 4000)
-                "theek hai, 4 second mein so jaungi - 'NOVA' bolo to jaag jaungi"
-            }
             "get_battery" -> {
                 val i = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 val lvl = (i?.getIntExtra("level", -1) ?: -1) * 100 / (i?.getIntExtra("scale", 100) ?: 100).coerceAtLeast(1)
@@ -572,6 +766,212 @@ object Tools {
         return "calling ${r.name.ifEmpty { who }}"
     }
 
+    private fun callAndAsk(ctx: Context, a: JSONObject): String {
+        val who = a.optString("who")
+        val channel = a.optString("channel", "sim").lowercase().trim()
+        val msg = a.optString("message_to_ask").trim()
+        val capture = a.optBoolean("capture_reply", true)
+        val hangupAfter = a.optBoolean("hangup_after", false)
+        val video = a.optBoolean("video", false)
+        val isWa = channel.contains("whatsapp") || channel == "wa"
+        val isBiz = channel.contains("business") || a.optBoolean("business", false)
+
+        val r = resolve(ctx, who)
+        if (r.err != null) return "FAIL: ${r.err}"
+        val label = r.name.ifEmpty { who }
+
+        val startRes = if (isWa) {
+            waCall(ctx, JSONObject().put("who", who).put("video", video).put("business", isBiz))
+        } else {
+            call(ctx, who)
+        }
+        if (!startRes.startsWith("calling")) return "FAIL: $startRes"
+
+        val lc = LiveService.liveClient
+        val prevMicMuted = Vol.micMuted
+        var didSuspendLive = false
+        val preSynthExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val preSynthFuture = if (msg.isNotEmpty()) {
+            preSynthExec.submit(java.util.concurrent.Callable {
+                Keys.withAgent(11) { TtsFile.synth(ctx, msg, 9_000L, preferWavForSpeaker = true) }
+            })
+        } else null
+
+        try {
+            Vol.micMuted = true
+            val connected = CallAssistant.waitForConnect(ctx, isWa, 26_000L)
+            if (!connected) {
+                return "WARNING: $label ne call receive nahi ki (timeout)."
+            }
+            // Call seconds started! Now suspend LiveClient cleanly (preserving speakerphone) and speak immediately!
+            lc?.waitQuiet(1200)
+            lc?.suspendForVoice(forCall = true, callLabel = label)
+            didSuspendLive = true
+            CallAssistant.inCallSession = true
+            CallAssistant.ensureCallSpeakerOn(ctx)
+            Thread.sleep(650L)
+
+            val preFile = try { preSynthFuture?.get(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Throwable) { null }
+            if (msg.isNotEmpty()) {
+                CallAssistant.speakOverSpeaker(ctx, msg, preFile)
+            }
+            val reply = if (capture) CallAssistant.listenCallerReply(ctx, 7200L) else ""
+            if (hangupAfter) {
+                if (reply.isNotBlank()) CallAssistant.speakOverSpeaker(ctx, "Theek hai, shukriya. Allah Hafiz.")
+                Thread.sleep(300L)
+                CallAssistant.endAnyCall(ctx)
+                Thread.sleep(500L)
+            }
+            Memory.log("call", "Outgoing $channel call to $label | Asked: $msg | Reply: $reply")
+            return when {
+                reply.isNotBlank() -> "OK: $label ne call uthayi. NOVA ne poocha aur unka jawab: \"$reply\"."
+                msg.isNotEmpty() -> "OK: $label ki call connect hui aur NOVA ne speakerphone par pooch liya: \"$msg\"."
+                else -> "OK: $label ki call connect ho gayi (speakerphone ON)."
+            }
+        } finally {
+            preSynthExec.shutdownNow()
+            Vol.micMuted = prevMicMuted
+            CallAssistant.inCallSession = false
+            if (didSuspendLive) {
+                if (!hangupAfter && CallAssistant.isAnyCallActive(ctx)) {
+                    CallAssistant.waitUntilCallEndsAndResume(ctx, lc, "[SYSTEM] Call ($label) khatam ho gayi. Owner ISHAQ ko ek short line mein batao.")
+                } else {
+                    CallAssistant.waCallOngoing = false
+                    CallAssistant.waCallConnected = false
+                    CallAssistant.setSpeakerphone(ctx, false)
+                    Thread.sleep(350L)
+                    lc?.resumeAfterVoice("[SYSTEM] Call ($label) mukammal ho gayi. Ab aap direct owner ISHAQ se baat kar rahi hain (call par nahi). Ek short line mein report dein.")
+                }
+            }
+        }
+    }
+
+    private fun callConverse(ctx: Context, a: JSONObject): String {
+        val who = a.optString("who")
+        val channel = a.optString("channel", "sim").lowercase().trim()
+        val topic = a.optString("topic_or_goal").trim()
+            .ifEmpty { a.optString("message_to_ask").trim() }
+            .ifEmpty { "Haal chaal poocho aur poochho kya kaam hai" }
+        val maxTurns = a.optInt("max_turns", 8).coerceIn(2, 14)
+        val hangupAfter = a.optBoolean("hangup_after", true)
+        val video = a.optBoolean("video", false)
+        val isWa = channel.contains("whatsapp") || channel == "wa"
+        val isBiz = channel.contains("business") || a.optBoolean("business", false)
+
+        val r = resolve(ctx, who)
+        if (r.err != null) return "FAIL: ${r.err}"
+        val label = r.name.ifEmpty { who }
+        val openingLine = CallAssistant.buildOpeningGreeting(ctx, label, topic)
+
+        val startRes = if (isWa) {
+            waCall(ctx, JSONObject().put("who", who).put("video", video).put("business", isBiz))
+        } else {
+            call(ctx, who)
+        }
+        if (!startRes.startsWith("calling")) return "FAIL: $startRes"
+
+        val lc = LiveService.liveClient
+        val prevMicMuted = Vol.micMuted
+        var didSuspendLive = false
+        val preSynthExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val preSynthFuture = preSynthExec.submit(java.util.concurrent.Callable {
+            Keys.withAgent(11) { TtsFile.synth(ctx, openingLine, 9_000L, preferWavForSpeaker = true) }
+        })
+
+        try {
+            Vol.micMuted = true
+            val connected = CallAssistant.waitForConnect(ctx, isWa, 26_000L)
+            if (!connected) {
+                return "WARNING: $label ne call receive nahi ki (timeout)."
+            }
+            // Call seconds started! Lock owner mic cleanly, tap UI Speaker ON, and speak immediately!
+            lc?.waitQuiet(1200)
+            lc?.suspendForVoice(forCall = true, callLabel = label)
+            didSuspendLive = true
+            CallAssistant.inCallSession = true
+            CallAssistant.ensureCallSpeakerOn(ctx)
+
+            val preFile = try { preSynthFuture.get(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Throwable) { null }
+            return CallAssistant.runLiveCallConversation(
+                ctx = ctx,
+                whoLabel = label,
+                isWa = isWa,
+                topicOrGoal = topic,
+                maxTurns = maxTurns,
+                hangupAfter = hangupAfter,
+                preplannedGreeting = openingLine,
+                prebuiltGreetingFile = preFile
+            )
+        } finally {
+            preSynthExec.shutdownNow()
+            Vol.micMuted = prevMicMuted
+            CallAssistant.inCallSession = false
+            if (didSuspendLive) {
+                if (!hangupAfter && CallAssistant.isAnyCallActive(ctx)) {
+                    CallAssistant.waitUntilCallEndsAndResume(ctx, lc, "[SYSTEM] Call ($label) khatam ho gayi.")
+                } else {
+                    CallAssistant.waCallOngoing = false
+                    CallAssistant.waCallConnected = false
+                    CallAssistant.setSpeakerphone(ctx, false)
+                    Thread.sleep(350L)
+                    lc?.resumeAfterVoice("[SYSTEM] Live call ($label) mukammal ho gayi. Ab aap direct owner ISHAQ se baat kar rahi hain (call par nahi). Call ka chhota sa khulasa ek line mein batayein.")
+                }
+            }
+        }
+    }
+
+    private fun speakInCall(ctx: Context, message: String): String {
+        if (message.isBlank()) return "message khali hai"
+        val lc = LiveService.liveClient
+        lc?.waitQuiet(2000)
+        lc?.suspendForVoice(forCall = true, callLabel = "Call")
+        return try {
+            CallAssistant.ensureCallSpeakerOn(ctx)
+            CallAssistant.speakOverSpeaker(ctx, message)
+            "OK: speakerphone par bol diya: \"$message\""
+        } finally {
+            lc?.resumeAfterVoice("")
+        }
+    }
+
+    private fun setCallRule(ctx: Context, a: JSONObject): String {
+        val who = a.optString("who", "*").trim().ifEmpty { "*" }
+        val channel = a.optString("channel", "any")
+        val mode = a.optString("mode", "ask_and_hangup")
+        val speakText = a.optString("speak_text")
+        val hangupAfter = a.optBoolean("hangup_after", true)
+        val onceOnly = a.optBoolean("once_only", false)
+
+        var resolvedDigits = who.filter { it.isDigit() }
+        var finalTarget = who
+        if (who != "*" && resolvedDigits.length < 7) {
+            val r = resolve(ctx, who)
+            if (r.err == null && r.num.isNotBlank()) {
+                resolvedDigits = r.num
+                if (r.name.isNotBlank()) finalTarget = r.name
+            }
+        }
+        val rule = CallAssistant.addOrUpdateRule(
+            ctx, finalTarget, resolvedDigits, channel, mode, speakText, hangupAfter, onceOnly
+        )
+        val waOk = CallAssistant.isNotificationListenerEnabled(ctx)
+        val simOk = ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED &&
+            ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        val warn = buildString {
+            if ((rule.channel == "any" || rule.channel == "sim") && !simOk) append(" [Setup mein Call Auto-Answer permission Allow karein]")
+            if ((rule.channel == "any" || rule.channel == "whatsapp") && !waOk) append(" [Setup mein WhatsApp Call Notification Access ON karein]")
+        }
+        return "OK: Incoming call rule [${rule.id}] set for '${rule.target}' (${rule.channel}, ${rule.mode}): \"${rule.speakText}\".$warn"
+    }
+
+    private fun listCallRules(ctx: Context): String {
+        val list = CallAssistant.rules(ctx)
+        if (list.isEmpty()) return "Koi incoming call rule set nahi hai."
+        return list.joinToString("\n") { r ->
+            "[${r.id}] Caller: ${r.target} | App: ${r.channel} | Mode: ${r.mode} | Hangup: ${r.hangupAfter} | Say: \"${r.speakText}\""
+        }
+    }
+
     /**
      * v30: Group ya WhatsApp-only naam (phone contacts mein nahi, sirf WhatsApp mein) - wa.me se nahi khulta (number nahi hota).
      * WhatsApp list mein Search se dhoondh kar TITLE (row text) par click karta hai, phir confirm karta hai ke
@@ -612,7 +1012,10 @@ object Tools {
         val who = a.optString("who"); val msg = a.optString("message")
         val r = resolve(ctx, who)
         if (r.err != null) {
-            // v30: phone contacts mein nahi mila - WhatsApp group/naam ho sakta hai, list mein dhoondo
+            if (NovaContacts.onlyNovaContacts(ctx)) {
+                return "FAIL: ${r.err}"
+            }
+            // Only when user explicitly disables NOVA-only contact filter: search WhatsApp chat by name
             val pkg0 = waPkg(ctx, a.optBoolean("business"))
             val oc = openChatByName(ctx, who, a.optBoolean("business"))
             if (oc != "OK") return r.err
@@ -638,96 +1041,626 @@ object Tools {
     }
 
     @Volatile var lastVoice = ""
+    @Volatile private var lastWaVoiceTurnSeq = -1
+    @Volatile private var lastWaVoiceWho = ""
+    @Volatile private var lastWaVoiceDoneMs = 0L
+    @Volatile private var waVoiceBusy = false
 
     private fun voiceModeDefault(ctx: Context) = ctx.getSharedPreferences("nova", Context.MODE_PRIVATE).getString("voice_mode", "real") ?: "real"
 
-    /** TTS mode: file WhatsApp ki apni "share to" list se bheji jati hai - contact aur group dono ke liye kaam karta hai. */
-    private fun sendFileToChat(ctx: Context, acc: NovaAccessibilityService, targetName: String, file: java.io.File, mime: String, pkg: String): String {
+    /** TTS mode: NOVA ki banayi hui audio file seedha WhatsApp chat mein bheji jati hai (WhatsApp mic button click kiye bina). */
+    private fun sendFileToChat(
+        ctx: Context,
+        acc: NovaAccessibilityService,
+        targetName: String,
+        file: java.io.File,
+        mime: String,
+        pkg: String,
+        jidNum: String = ""
+    ): String {
         val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fp", file)
-        launch(ctx, Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_STREAM, uri); setPackage(pkg); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) })
-        Thread.sleep(2300)
-        if (!acc.clickRowByText(targetName)) return "FAIL: WhatsApp ki list mein '$targetName' nahi mila"
-        Thread.sleep(1500)
-        val ok = pollClick(acc, 12, "Send")
-        return if (ok) "OK" else "FAIL: file attach ho gayi par Send nahi dab paya - read_screen karke dabao"
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            if (jidNum.isNotEmpty()) putExtra("jid", "$jidNum@s.whatsapp.net")
+            setPackage(pkg)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        launch(ctx, intent)
+        Thread.sleep(2100)
+
+        // If jid jumped directly to the chat/preview send dialog, press Send right away
+        if (!acc.clickExact(listOf("Send", "OK"))) {
+            var picked = acc.clickRowByText(targetName)
+            if (!picked) {
+                if (acc.clickInTopBar(listOf("Search", "Search…")) || acc.clickExact(listOf("Search"))) {
+                    Thread.sleep(500)
+                    acc.typeText(targetName)
+                    Thread.sleep(900)
+                    picked = acc.clickRowByText(targetName)
+                }
+            }
+            if (!picked) return "FAIL: WhatsApp ki list mein '$targetName' nahi mila"
+            Thread.sleep(1200)
+            if (!pollClick(acc, 10, "Send", "OK")) {
+                return "FAIL: audio file attach ho gayi par Send nahi dab paya - read_screen karke Send dabao"
+            }
+        }
+        // Some WhatsApp versions show an extra Send confirmation preview after picking contact
+        Thread.sleep(900)
+        if (!acc.voiceReady()) {
+            acc.clickExact(listOf("Send"))
+        }
+        return "OK"
+    }
+
+    /** Expands short draft into natural spoken monologue matching requested duration (~2.2 words/sec) when user explicitly specifies duration (e.g. 60s). */
+    private fun prepareVoiceScript(ctx: Context, rawText: String, targetSeconds: Int): String {
+        val clean = rawText.trim()
+        if (clean.isEmpty() || targetSeconds < 20 || !Net.online(ctx) || Keys.active(ctx).isEmpty()) return clean
+        val curWords = clean.split(Regex("\\s+")).count { it.isNotBlank() }
+        val desiredWords = (targetSeconds.coerceIn(20, 120) * 2.25).toInt()
+        if (curWords >= (desiredWords * 0.78).toInt()) return clean
+
+        val prompt = "Expand the following voice message draft into a natural, heartfelt, fluent spoken monologue of around $desiredWords words " +
+            "(so it takes roughly $targetSeconds seconds when spoken aloud at a warm human pace). " +
+            "Keep the exact same language (Urdu/Hinglish/English) and emotional tone. " +
+            "Output ONLY the exact words to speak aloud — no titles, no quotes, no stage directions, no markdown.\n\nDraft: $clean"
+        val body = JSONObject().put(
+            "contents",
+            JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+        )
+        val res = GeminiRest.post(ctx, body)
+        if (!res.ok) return clean
+        val expanded = try {
+            val arr = JSONObject(res.text).optJSONArray("candidates")?.optJSONObject(0)
+                ?.optJSONObject("content")?.optJSONArray("parts")
+            buildString {
+                if (arr != null) for (i in 0 until arr.length()) append(arr.optJSONObject(i)?.optString("text", "") ?: "")
+            }.trim()
+        } catch (_: Throwable) { "" }
+        return if (expanded.split(Regex("\\s+")).count { it.isNotBlank() } > curWords) expanded else clean
+    }
+
+    private fun mediaDurationMs(file: File): Long {
+        val mp = android.media.MediaPlayer()
+        return try {
+            mp.setDataSource(file.absolutePath)
+            mp.prepare()
+            mp.duration.toLong().coerceAtLeast(1500L)
+        } catch (_: Throwable) {
+            // Estimate from 24kHz PCM16 mono (~48 KB/sec) if WAV
+            ((file.length() - 44L).coerceAtLeast(48_000L) * 1000L) / 48_000L
+        } finally {
+            try { mp.release() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun playAudioLoudForMic(ctx: Context, file: File): Boolean {
+        val am = try { ctx.getSystemService(AudioManager::class.java) } catch (_: Throwable) { null }
+        val prevVol = try { am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1 } catch (_: Throwable) { -1 }
+        val maxVol = try { am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1 } catch (_: Throwable) { -1 }
+        if (am != null && maxVol > 0) {
+            try {
+                am.mode = AudioManager.MODE_NORMAL
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.96f).toInt().coerceAtLeast(1), 0)
+            } catch (_: Throwable) {}
+        }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val mp = android.media.MediaPlayer()
+        var ok = false
+        return try {
+            mp.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(file.absolutePath)
+            mp.setVolume(1.0f, 1.0f)
+            mp.setOnCompletionListener { ok = true; latch.countDown() }
+            mp.setOnErrorListener { _, _, _ -> latch.countDown(); true }
+            mp.prepare()
+            mp.start()
+            latch.await(95, java.util.concurrent.TimeUnit.SECONDS)
+            ok
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { mp.release() } catch (_: Throwable) {}
+            if (am != null && prevVol >= 0) {
+                try { am.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun openWaChatClean(ctx: Context, acc: NovaAccessibilityService, who: String, r: Who, biz: Boolean, pkg: String): String? {
+        if (r.err == null) {
+            launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${r.num}")).setPackage(pkg))
+            Thread.sleep(2300)
+            if (acc.looksLikeInfoScreen()) { acc.back(); Thread.sleep(700) }
+        } else {
+            if (NovaContacts.onlyNovaContacts(ctx)) return "FAIL: ${r.err}"
+            val oc = openChatByName(ctx, who, biz)
+            if (oc != "OK") return r.err ?: oc
+        }
+        acc.clearChatSelectionIfActive()
+        for (i in 0 until 10) {
+            if (acc.voiceReady()) break
+            Thread.sleep(500)
+        }
+        acc.clearChatSelectionIfActive()
+        Thread.sleep(350)
+        return null
     }
 
     private fun waVoice(ctx: Context, a: JSONObject): String {
         val acc = NovaAccessibilityService.instance ?: return NO_ACC
         val who = a.optString("who")
+        val biz = a.optBoolean("business")
         val r = resolve(ctx, who)
+        if (r.err != null && NovaContacts.onlyNovaContacts(ctx)) {
+            return "FAIL: ${r.err}"
+        }
         val label = if (r.err == null) r.name.ifEmpty { who } else who
-        val say = a.optString("speak_text").trim()
-        val mode = a.optString("mode").trim().lowercase().ifEmpty { if (say.isNotEmpty()) "tts" else voiceModeDefault(ctx) }
-        val pkg = waPkg(ctx, a.optBoolean("business"))
-
-        // ===== TTS mode: NOVA apni awaaz file mein banati hai, mic ko chhoo'ti nahi, file normal attachment ki tarah jaati hai =====
-        if (mode == "tts") {
-            if (say.isEmpty()) return "FAIL: tts mode ke liye speak_text chahiye (bilkul wahi jumla jo bolna hai)"
-            val f = TtsFile.synth(ctx, say, 30000L) ?: return "FAIL: awaaz ki file nahi ban saki (TTS/AI awaaz check karo)"
-            lastVoice = "→ $label (TTS file): $say"
-            val res = sendFileToChat(ctx, acc, label, f, "audio/mpeg", pkg)
-            Memory.log("action", "${waLabel(pkg)} TTS voice file to $label: $say")
-            lastVoice = if (res == "OK") "✅ $label ko bheji (TTS file): $say" else "❌ $label: $res"
-            return if (res == "OK") "OK: apni awaaz mein file bana kar $label ko bhej di: \"$say\"" else res
+        val rawSay = a.optString("speak_text").trim()
+        val targetSecs = a.optInt("target_seconds", 0).coerceIn(0, 120)
+        val rawMode = a.optString("mode").trim().lowercase()
+        val mode = when (rawMode) {
+            "tts", "ai", "file", "audio", "tts_file", "create" -> "tts"
+            "whatsapp", "wa", "mic", "button", "wa_mic", "whatsapp_mic" -> "whatsapp"
+            "real" -> "real"
+            else -> if (rawSay.isNotEmpty()) {
+                if (voiceModeDefault(ctx) == "tts") "tts" else "whatsapp"
+            } else voiceModeDefault(ctx)
         }
 
-        // ===== REAL mode: user khud bolta hai, WhatsApp ka apna mic button pakad kar record hota hai =====
-        val secs = a.optDouble("seconds", 10.0).coerceIn(3.0, 55.0)
-        val shown = "(aap bolo, ${secs.toInt()} sec)"
-        lastVoice = "→ $label: $shown"
+        // Strict anti-loop guard: never auto-repeat the same voice note on the same user turn or within 12s
         val lc = LiveService.liveClient
-        val note = "WhatsApp voice message ka kaam khatam. Tool result ke mutabiq SACH-SACH ek chhoti line mein batao aur poochho ab kya karna hai."
-        lc?.waitQuiet(6000)
-        lc?.suspendForVoice()          // NOVA poori band: connection, mic, speaker, call-mode, wake-word
+        val curTurn = lc?.userTurnSeq ?: -1
+        val now = System.currentTimeMillis()
+        if (waVoiceBusy) {
+            return "OK: $label ko voice message pehle hi chal rahi hai, dobara start mat karo."
+        }
+        if ((curTurn >= 0 && curTurn == lastWaVoiceTurnSeq && label.equals(lastWaVoiceWho, true) && now - lastWaVoiceDoneMs < 120_000L) ||
+            (label.equals(lastWaVoiceWho, true) && now - lastWaVoiceDoneMs < 12_000L)
+        ) {
+            return "OK: $label ko voice message is request par abhi bheja ja chuka hai. Dobara mat bhejo, sirf 1 short line mein confirm karo."
+        }
+
+        waVoiceBusy = true
         try {
-            Thread.sleep(500)
-            if (r.err == null) launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${r.num}")).setPackage(pkg))
-            else { val oc = openChatByName(ctx, who, a.optBoolean("business")); if (oc != "OK") return r.err ?: oc }
-            Thread.sleep(2500)
-            for (i in 0 until 10) { if (acc.voiceReady()) break; Thread.sleep(700) }
-            Thread.sleep(500)
-            // v30: sirf neeche ke compose-bar ka mic button (findMic region-filter) - Sajid ki pehle se aayi hui voice par tap nahi hota ab
+            val pkg = waPkg(ctx, biz)
             val labels = listOf("Voice message", "Record voice message", "Microphone")
-            val holdMs = (secs * 1000).toLong()
-            var recording = false
-            for (attempt in 0 until 3) {
+
+            // ===== MODE 1: 'tts' — NOVA apni real Gemini voice audio file khud banati hai aur seedha WhatsApp chat mein bhejti hai (WhatsApp mic button CLICK NAHI karti!) =====
+            if (mode == "tts") {
+                if (rawSay.isEmpty()) return "FAIL: tts mode ke liye speak_text chahiye (bilkul wahi jumla jo NOVA ko bolna hai)"
+                val finalSay = prepareVoiceScript(ctx, rawSay, targetSecs)
+                val audioFile = TtsFile.synth(ctx, finalSay, 80_000L, preferWavForSpeaker = false)
+                    ?: return "FAIL: awaaz tayyar nahi ho saki (internet ya voice setting check karein)"
+                val mime = if (audioFile.extension.equals("m4a", true)) "audio/mp4"
+                else if (audioFile.extension.equals("mp3", true)) "audio/mpeg"
+                else "audio/wav"
+
+                lastVoice = "→ $label (NOVA TTS file): ${finalSay.take(80)}"
+                val prevMute = Vol.micMuted
+                Vol.micMuted = true
+                return try {
+                    val res = sendFileToChat(
+                        ctx,
+                        acc,
+                        label,
+                        audioFile,
+                        mime,
+                        pkg,
+                        if (r.err == null) r.num else ""
+                    )
+                    Memory.log("action", "${waLabel(pkg)} TTS audio file to $label (${finalSay.length} chars): $res")
+                    lastVoice = if (res == "OK") "✅ $label ko NOVA TTS audio bheji" else "❌ $label: $res"
+                    if (res == "OK") {
+                        lastWaVoiceTurnSeq = curTurn
+                        lastWaVoiceWho = label
+                        lastWaVoiceDoneMs = System.currentTimeMillis()
+                        "OK: NOVA ne apni real awaaz mein voice audio file bana kar WhatsApp mic button dabaye bina $label ko bhej di hai. Ek short line mein confirm karein."
+                    } else res
+                } finally {
+                    Vol.micMuted = prevMute
+                }
+            }
+
+            // ===== MODE 2: 'whatsapp' — WhatsApp ke apne Voice mic button ko dabakar NOVA apni real Gemini voice record karti hai =====
+            if (mode == "whatsapp") {
+                if (rawSay.isEmpty()) return "FAIL: whatsapp voice ke liye speak_text chahiye"
+                // For single-gesture steady mic hold, ~52s fits cleanly inside Android's 58s gesture window without getting cut
+                val effectiveTargetSecs = if (targetSecs > 52) 52 else targetSecs
+                val finalSay = prepareVoiceScript(ctx, rawSay, effectiveTargetSecs)
+                val wavFile = TtsFile.synth(ctx, finalSay, 80_000L, preferWavForSpeaker = true)
+                    ?: return "FAIL: awaaz tayyar nahi ho saki (internet ya voice setting check karein)"
+                val playMs = mediaDurationMs(wavFile).coerceIn(1500L, 90_000L)
+
+                lastVoice = "→ $label (WhatsApp mic): ${finalSay.take(80)}"
+                lc?.waitQuiet(3500)
+                lc?.pauseAudioForVoice(forCall = false, callLabel = "WhatsApp Voice")
+                return try {
+                    Thread.sleep(350)
+                    val openErr = openWaChatClean(ctx, acc, who, r, biz, pkg)
+                    if (openErr != null) return openErr
+
+                    if (!acc.hasMicButton(labels)) {
+                        Thread.sleep(1000)
+                    }
+                    if (!acc.hasMicButton(labels)) {
+                        // Clean one-time fallback if this chat screen has no visible mic button
+                        val res = sendFileToChat(ctx, acc, label, wavFile, "audio/wav", pkg, if (r.err == null) r.num else "")
+                        if (res == "OK") {
+                            lastWaVoiceTurnSeq = curTurn; lastWaVoiceWho = label; lastWaVoiceDoneMs = System.currentTimeMillis()
+                            return "OK: mic button nahi mila is liye $label ko NOVA ki awaaz mein audio bhej di gayi."
+                        }
+                        return res
+                    }
+
+                    // If longer than 54s, try WhatsApp lock-swipe so recording can run past 59s without Android gesture timeout
+                    var sentOk = false
+                    if (playMs > 54_000L && acc.lockVoiceRecording(labels)) {
+                        playAudioLoudForMic(ctx, wavFile)
+                        Thread.sleep(450)
+                        sentOk = acc.clickExact(listOf("Send", "Send voice message"))
+                        if (!sentOk) sentOk = pollClick(acc, 4, "Send")
+                        lastWaVoiceTurnSeq = curTurn; lastWaVoiceWho = label; lastWaVoiceDoneMs = System.currentTimeMillis()
+                        Memory.log("action", "${waLabel(pkg)} NOVA locked mic voice note to $label (${playMs / 1000}s)")
+                        lastVoice = if (sentOk) "✅ $label ko voice bheji (${playMs / 1000}s)" else "⚠️ $label: locked voice Send check karein"
+                        return if (sentOk) "OK: WhatsApp mic lock karke $label ko poori ${playMs / 1000}s ki voice bhej di gayi."
+                        else "WARNING: WhatsApp voice lock mein record hui lekin Send button confirm nahi hua — dobara mat bhejna."
+                    }
+
+                    // Single clean stationary hold (no 3x loop & NO premature cancelHold tap!)
+                    val holdMs = (playMs + 1600L).coerceIn(3200L, 58_000L)
+                    lc?.forceNormalAudio()
+                    acc.clearChatSelectionIfActive()
+                    if (!acc.holdStart(labels, holdMs)) {
+                        return "FAIL: WhatsApp mic button dab nahi paya."
+                    }
+                    Thread.sleep(850)
+                    val screenTxt = acc.dumpText(1200)
+                    if (screenTxt.contains("phone call", true)) {
+                        acc.clickExact(listOf("OK"))
+                        return "FAIL: active call ki wajah se WhatsApp record nahi kar saka."
+                    }
+                    playAudioLoudForMic(ctx, wavFile)
+                    val ok = acc.holdWait(holdMs + 3500L)
+                    Thread.sleep(650)
+                    lastWaVoiceTurnSeq = curTurn; lastWaVoiceWho = label; lastWaVoiceDoneMs = System.currentTimeMillis()
+                    Memory.log("action", "${waLabel(pkg)} NOVA mic voice note to $label (${playMs / 1000}s)")
+                    lastVoice = if (ok) "✅ $label ko voice bheji (${playMs / 1000}s)" else "⚠️ $label: voice hold check karein"
+                    if (ok) "OK: WhatsApp mic button se $label ko ${playMs / 1000}s ki voice note bhej di gayi. Dobara mat bhejo."
+                    else "WARNING: voice message hold poora nahi hua (${playMs / 1000}s) — screen par check kar lein, dobara khud se mat bhejna."
+                } finally {
+                    lc?.resumeAudioAfterVoice()
+                }
+            }
+
+            // ===== MODE 3: 'real' — Owner khud bolta hai, NOVA WhatsApp ka mic button pakadti hai =====
+            val secs = a.optDouble("seconds", 10.0).coerceIn(3.0, 55.0)
+            val shown = "(aap bolo, ${secs.toInt()} sec)"
+            lastVoice = "→ $label: $shown"
+            lc?.waitQuiet(6000)
+            lc?.pauseAudioForVoice(forCall = false, callLabel = "WhatsApp Voice")
+            return try {
+                Thread.sleep(350)
+                val openErr = openWaChatClean(ctx, acc, who, r, biz, pkg)
+                if (openErr != null) return openErr
+
+                if (!acc.hasMicButton(labels)) {
+                    Thread.sleep(800)
+                    if (!acc.hasMicButton(labels)) return "FAIL: WhatsApp mic button screen par nahi mila."
+                }
+                val holdMs = (secs * 1000).toLong().coerceIn(3000L, 58_000L)
                 lc?.forceNormalAudio()
-                if (!acc.holdStart(labels, holdMs)) { Thread.sleep(1000); continue }
-                Thread.sleep(1400)
-                val txt = acc.dumpText(2500)
-                if (txt.contains("phone call", true)) { acc.clickExact(listOf("OK")); acc.cancelHold(); Thread.sleep(900); continue }
-                if (txt.contains("cancel", true)) { recording = true; break }   // "Slide to cancel" = record chal rahi hai
-                acc.cancelHold(); Thread.sleep(800)
+                acc.clearChatSelectionIfActive()
+                if (!acc.holdStart(labels, holdMs)) {
+                    lastVoice = "❌ $label: mic button dab nahi paya"
+                    return "FAIL: WhatsApp mic button dab nahi paya."
+                }
+                Thread.sleep(900)
+                if (acc.dumpText(1200).contains("phone call", true)) {
+                    acc.clickExact(listOf("OK"))
+                    return "FAIL: phone call active hone ki wajah se WhatsApp record nahi kar saka."
+                }
+                val ok = acc.holdWait(holdMs + 4500L)
+                Thread.sleep(650)
+                lastWaVoiceTurnSeq = curTurn; lastWaVoiceWho = label; lastWaVoiceDoneMs = System.currentTimeMillis()
+                Memory.log("action", "${waLabel(pkg)} voice message to $label (${secs.toInt()}s, user ki apni awaaz)")
+                lastVoice = if (ok) "✅ $label ko bheji: $shown" else "⚠️ $label: pakad beech mein tooti"
+                if (ok) "OK: recording chali aur voice message $label ko bhej diya (${secs.toInt()} sec)."
+                else "WARNING: pakad beech mein toot gayi."
+            } finally {
+                lc?.resumeAudioAfterVoice()
             }
-            if (!recording) {
-                lastVoice = "❌ $label: voice record shuru nahi hui (3 koshish)"
-                return "FAIL: voice record shuru nahi ho payi (3 baar try). Message BHEJA NAHI GAYA. look_screen se dekho aur sir ko sach batao."
-            }
-            Thread.sleep((secs * 1000).toLong())
-            val ok = acc.holdWait(holdMs + 5000)   // pakad khatam = WhatsApp khud bhej deti hai
-            Thread.sleep(700)
-            Memory.log("action", "${waLabel(pkg)} voice message to $label (${secs.toInt()}s, user ki apni awaaz)")
-            lastVoice = if (ok) "✅ $label ko bheji: $shown" else "⚠️ $label: pakad beech mein tooti"
-            return if (ok) "OK: recording chali aur voice message $label ko bhej diya (${secs.toInt()} sec)."
-            else "WARNING: pakad beech mein toot gayi - message kat gaya ya nahi gaya. look_screen se chat check karo."
-        } finally { lc?.resumeAfterVoice(note) }
+        } finally {
+            waVoiceBusy = false
+        }
     }
 
     private fun waCall(ctx: Context, a: JSONObject): String {
         val acc = NovaAccessibilityService.instance ?: return NO_ACC
         val who = a.optString("who")
-        val r = resolve(ctx, who)
-        val label = if (r.err == null) r.name.ifEmpty { who } else who
-        val pkg = waPkg(ctx, a.optBoolean("business"))
-        if (r.err == null) launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${r.num}")).setPackage(pkg))
-        else { val oc = openChatByName(ctx, who, a.optBoolean("business")); if (oc != "OK") return r.err ?: oc }
-        Thread.sleep(2500)
+        val biz = a.optBoolean("business")
         val video = a.optBoolean("video")
-        val ok = pollClick(acc, 12, if (video) "Video call" else "Voice call")
-        if (ok) { Thread.sleep(1200); acc.clickExact(listOf("Call", "CALL")) }
-        Memory.log("action", "${waLabel(pkg)} ${if (video) "video" else "voice"} call to $label")
-        return if (ok) "calling $label on ${waLabel(pkg)}" else "chat khul gayi par call button nahi mila - read_screen karo"
+        val r = resolve(ctx, who)
+        if (r.err != null && NovaContacts.onlyNovaContacts(ctx)) {
+            return "FAIL: ${r.err}"
+        }
+        val label = if (r.err == null) r.name.ifEmpty { who } else who
+        val pkg = waPkg(ctx, biz)
+
+        // Step 1: Open the actual chat cleanly (fallback to search-by-name if wa.me didn't open compose box)
+        if (r.err == null) {
+            launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${r.num}")).setPackage(pkg))
+            Thread.sleep(2300)
+            if (acc.looksLikeInfoScreen()) { acc.back(); Thread.sleep(800) }
+            if (!acc.voiceReady() && !NovaContacts.onlyNovaContacts(ctx)) {
+                openChatByName(ctx, label, biz)
+                Thread.sleep(1000)
+            }
+        } else {
+            val oc = openChatByName(ctx, who, biz)
+            if (oc != "OK") return r.err ?: oc
+        }
+
+        // Step 2A: Try top-bar Call / Video Call icon (and call dropdown menu in WhatsApp Business)
+        val topLabels = if (video) listOf("Video call", "Start video call", "Video") else listOf("Voice call", "Audio call", "Call", "Start voice call")
+        if (acc.clickInTopBar(topLabels)) {
+            Thread.sleep(1100)
+            if (!acc.isWhatsAppCallActive()) {
+                val subLabels = if (video) listOf("Video call", "Video") else listOf("Voice call", "Audio call", "Voice", "Call")
+                acc.clickExact(subLabels)
+                Thread.sleep(1000)
+                acc.clickExact(listOf("Call", "CALL", "Continue"))
+                Thread.sleep(900)
+            }
+        }
+
+        // Step 2B: Exact screenshot flow -> tap top-center Contact Name -> open Contact/Business Info -> tap "Voice" / "Video"
+        if (!acc.isWhatsAppCallActive()) {
+            acc.clickTopBarCenter(label)
+            Thread.sleep(1350)
+            val infoCallLabels = if (video) {
+                arrayOf("Video", "Video call", "Start video call")
+            } else {
+                arrayOf("Voice", "Voice call", "Audio", "Audio call", "Call")
+            }
+            var tappedInfoCall = pollClick(acc, 5, *infoCallLabels)
+            if (!tappedInfoCall) {
+                tappedInfoCall = acc.clickText(if (video) "Video" else "Voice")
+            }
+            if (tappedInfoCall) {
+                Thread.sleep(1100)
+                acc.clickExact(listOf("Call", "CALL", "Continue", "Start call"))
+                Thread.sleep(900)
+            }
+        }
+
+        val started = acc.isWhatsAppCallActive()
+        Memory.log("action", "${waLabel(pkg)} ${if (video) "video" else "voice"} call to $label (started=$started)")
+        return if (started) "calling $label on ${waLabel(pkg)}"
+        else "FAIL: $label ki WhatsApp chat/info khuli lekin Voice/Call button start nahi ho paya - check karein ke contact WhatsApp par hai"
+    }
+
+    // ---------- WhatsApp Foreign Language Text & Voice Note Translation ----------
+    private fun findLatestWaVoiceNote(): File? {
+        val dirs = listOf(
+            "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/WhatsApp/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/WhatsApp Business/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio",
+            "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Audio"
+        )
+        val exts = setOf("opus", "ogg", "m4a", "aac", "mp3", "amr", "wav")
+        var best: File? = null
+        val cutoff = System.currentTimeMillis() - 48L * 3600L * 1000L
+        for (path in dirs) {
+            val root = File(path)
+            if (!root.exists() || !root.isDirectory) continue
+            try {
+                root.walkTopDown().maxDepth(3).forEach { f ->
+                    if (f.isFile && f.length() in 512L..(8L * 1024L * 1024L)) {
+                        val ext = f.extension.lowercase()
+                        if (ext in exts && f.lastModified() >= cutoff) {
+                            if (best == null || f.lastModified() > best!!.lastModified()) {
+                                best = f
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        return best
+    }
+
+    private fun waTranslateChat(ctx: Context, a: JSONObject): String {
+        val acc = NovaAccessibilityService.instance ?: return NO_ACC
+        val mode = a.optString("mode", "auto").lowercase().trim()
+        val targetLang = a.optString("target_lang", "Urdu / Hinglish").ifBlank { "Urdu / Hinglish" }
+        val screenText = acc.dumpText(4500)
+        val screenHasVoice = screenText.contains("voice message", true) || screenText.contains("0:", true)
+
+        val parts = JSONArray()
+        var usedAudio = false
+        if (mode == "voice" || (mode == "auto" && screenHasVoice)) {
+            val vn = findLatestWaVoiceNote()
+            if (vn != null && vn.exists()) {
+                val bytes = try { vn.readBytes() } catch (_: Throwable) { null }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val ext = vn.extension.lowercase()
+                    val mime = when (ext) {
+                        "opus", "ogg" -> "audio/ogg"
+                        "m4a" -> "audio/mp4"
+                        "aac" -> "audio/aac"
+                        "mp3" -> "audio/mpeg"
+                        "wav" -> "audio/wav"
+                        else -> "audio/ogg"
+                    }
+                    parts.put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject()
+                                .put("mimeType", mime)
+                                .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        )
+                    )
+                    usedAudio = true
+                }
+            }
+        }
+
+        val prompt = buildString {
+            append("You are translating a WhatsApp conversation for the phone owner.\n")
+            if (usedAudio) {
+                append("1. Listen carefully to the attached WhatsApp voice note audio.\n")
+                append("2. Identify the spoken language (e.g., Arabic, Persian, Turkish, English, Pashto).\n")
+                append("3. Provide exact transcription in original script AND translate it naturally into $targetLang.\n")
+            }
+            if (screenText.isNotBlank()) {
+                append("4. Also inspect visible WhatsApp screen text below; ignore UI buttons/timestamps and translate any incoming foreign-language message into $targetLang:\n")
+                append(screenText.take(3200))
+            }
+            append("\nFormat reply clearly as:\nLANGUAGE: <detected language name>\nORIGINAL: <original words/transcript>\nTRANSLATION: <$targetLang translation>")
+        }
+        parts.put(JSONObject().put("text", prompt))
+
+        if (!usedAudio && screenText.isBlank()) {
+            return "FAIL: WhatsApp chat screen text ya voice note file nahi mili (Setup mein All Files Access / Accessibility check karo)."
+        }
+
+        val body = JSONObject().put(
+            "contents",
+            JSONArray().put(JSONObject().put("role", "user").put("parts", parts))
+        )
+        val res = GeminiRest.post(ctx, body)
+        if (!res.ok) return "FAIL: Translation error: ${res.text}"
+
+        val out = try {
+            val arr = JSONObject(res.text).optJSONArray("candidates")?.optJSONObject(0)
+                ?.optJSONObject("content")?.optJSONArray("parts")
+            buildString {
+                if (arr != null) for (i in 0 until arr.length()) append(arr.optJSONObject(i)?.optString("text", "") ?: "")
+            }.trim()
+        } catch (_: Throwable) { res.text }
+
+        Regex("LANGUAGE:\\s*([^\\n]+)", RegexOption.IGNORE_CASE).find(out)?.groupValues?.get(1)?.trim()?.let {
+            if (it.isNotEmpty() && !it.equals("unknown", true)) lastDetectedWaLang = it
+        }
+        return if (out.isNotEmpty()) out else "Kuch translate karne layak text/audio nahi mila."
+    }
+
+    private fun waTranslateReply(ctx: Context, a: JSONObject): String {
+        val acc = NovaAccessibilityService.instance ?: return NO_ACC
+        val who = a.optString("who").trim()
+        val rawReply = a.optString("reply_text").trim()
+        if (rawReply.isEmpty()) return "FAIL: reply_text khali hai."
+        val targetLang = a.optString("target_lang").trim().ifEmpty { lastDetectedWaLang.ifEmpty { "Arabic" } }
+        val asVoice = a.optBoolean("as_voice", false)
+        val biz = a.optBoolean("business", false)
+
+        val prompt = "Translate the following message naturally and conversationally into $targetLang " +
+            "(use native script and natural spoken phrasing if conversational). Output ONLY the translated text with zero explanation:\n\n$rawReply"
+        val body = JSONObject().put(
+            "contents",
+            JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+        )
+        val res = GeminiRest.post(ctx, body)
+        if (!res.ok) return "FAIL: Translation failed: ${res.text}"
+
+        val translated = try {
+            val arr = JSONObject(res.text).optJSONArray("candidates")?.optJSONObject(0)
+                ?.optJSONObject("content")?.optJSONArray("parts")
+            buildString {
+                if (arr != null) for (i in 0 until arr.length()) append(arr.optJSONObject(i)?.optString("text", "") ?: "")
+            }.trim()
+        } catch (_: Throwable) { "" }
+
+        if (translated.isEmpty()) return "FAIL: Translated reply empty aaya."
+
+        return if (asVoice) {
+            val pkg = waPkg(ctx, biz)
+            val r = resolve(ctx, who)
+            if (r.err != null && NovaContacts.onlyNovaContacts(ctx)) return "FAIL: ${r.err}"
+            val label = if (r.err == null) r.name.ifEmpty { who } else who
+            val f = TtsFile.synth(ctx, translated, 24_000L, preferWavForSpeaker = false)
+                ?: return "FAIL: $targetLang voice file ban nahi saki."
+            val mime = if (f.extension.equals("m4a", true)) "audio/mp4" else "audio/wav"
+            val sent = sendFileToChat(ctx, acc, label, f, mime, pkg, if (r.err == null) r.num else "")
+            if (sent == "OK") "OK: $targetLang voice note $label ko bhej di: \"$translated\"" else sent
+        } else {
+            val sendRes = waSend(ctx, JSONObject().put("who", who).put("message", translated).put("business", biz))
+            "$sendRes (Language: $targetLang -> \"$translated\")"
+        }
+    }
+
+    /** Saves a contact to NOVA's Private Contact Book, extracting name & number from screen / WhatsApp Contact Info when omitted. */
+    private fun saveNovaContact(ctx: Context, a: JSONObject): String {
+        var name = a.optString("name").trim()
+        var number = a.optString("number").trim()
+        val relation = a.optString("relation").trim()
+        val fromScreen = a.optBoolean("from_screen", number.isEmpty() || name.isEmpty())
+
+        fun extractPhoneNumber(txt: String): String? {
+            val matches = Regex("(?:\\+|00|0)?\\d[\\d\\s\\-]{6,17}\\d").findAll(txt)
+            for (m in matches) {
+                val raw = m.value.trim()
+                if (raw.contains(":")) continue
+                val d = raw.filter { it.isDigit() }
+                if (d.length in 9..15) return raw.replace(Regex("[\\s\\-]+"), "")
+            }
+            return null
+        }
+
+        fun extractScreenName(txt: String): String {
+            val ignore = setOf("navigate up", "back", "voice", "video", "call", "search", "more options", "message", "business account", "online", "typing", "today", "yesterday", "encrypt", "chat lock", "mute notifications")
+            return txt.lines()
+                .map { it.trim() }
+                .firstOrNull { line ->
+                    line.length in 2..40 &&
+                        !line.all { ch -> ch.isDigit() || ch == '+' || ch == ' ' || ch == ':' || ch == '-' } &&
+                        !Regex("^\\d{1,2}:\\d{2}").containsMatchIn(line) &&
+                        ignore.none { kw -> line.equals(kw, true) || line.lowercase().startsWith("last seen") }
+                }.orEmpty()
+        }
+
+        val acc = NovaAccessibilityService.instance
+        if (fromScreen && acc != null && (number.filter { it.isDigit() }.length < 7 || name.isEmpty())) {
+            var screenTxt = acc.dumpText(4500)
+            if (name.isEmpty()) name = extractScreenName(screenTxt)
+            if (number.filter { it.isDigit() }.length < 7) {
+                extractPhoneNumber(screenTxt)?.let { number = it }
+            }
+            // Inside a WhatsApp chat where the number isn't visible yet -> tap top bar name to inspect Contact Info!
+            if (number.filter { it.isDigit() }.length < 7 && acc.voiceReady()) {
+                if (acc.clickTopBarCenter(name)) {
+                    Thread.sleep(1200)
+                    val infoTxt = acc.dumpText(4500)
+                    if (name.isEmpty()) name = extractScreenName(infoTxt)
+                    extractPhoneNumber(infoTxt)?.let { number = it }
+                    acc.back()
+                    Thread.sleep(500)
+                }
+            }
+        }
+
+        val digits = number.filter { it.isDigit() }
+        if (digits.length < 7) {
+            return "FAIL: Screen ya chat se sahi phone number nahi mila — Contact Info khol kar dikhayein ya number bol dein."
+        }
+        val normalized = normalize(ctx, number)
+        val finalName = name.ifEmpty { relation.ifEmpty { normalized } }
+        val (idx, saved) = NovaContacts.addOrUpdate(ctx, finalName, normalized, relation)
+        val relText = if (saved.relation.isNotEmpty()) " (${saved.relation})" else ""
+        Memory.log("contact", "Saved #$idx ${saved.name} | ${saved.number} | ${saved.relation}")
+        return "OK: NOVA Contact Book mein #$idx save ho gaya — ${saved.name} | ${saved.number}$relText"
     }
 
     private fun sendMedia(ctx: Context, a: JSONObject): String {

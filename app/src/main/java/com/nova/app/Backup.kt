@@ -62,8 +62,8 @@ object Backup {
         val o = JSONObject().put("app", "NOVA").put("format", 1).put("time", System.currentTimeMillis())
         o.put("profile", JSONObject().put("desc", p.getString("desc", "") ?: "").put("cc", p.getString("cc", "92") ?: "92")
             .put("u", p.getString("u", "") ?: "").put("p", p.getString("p", "nova_pro") ?: "nova_pro"))
-        o.put("settings", JSONObject().put("wake", p.getBoolean("wake", true)).put("bubble", p.getBoolean("bubble", true))
-            .put("auto", p.getBoolean("auto", false)).put("vol", p.getInt("vol", 100)).put("college", p.getBoolean("college", false)))
+        o.put("settings", JSONObject().put("wake", false).put("bubble", p.getBoolean("bubble", true))
+            .put("auto", p.getBoolean("auto", false)).put("vol", p.getInt("vol", 100)).put("college", false))
         o.put("notes", JSONArray(readLines(File(ctx.filesDir, "memory_notes.txt"))))
         o.put("log", JSONArray(readLines(File(ctx.filesDir, "memory_log.txt")).takeLast(400)))
         val ta = JSONArray(); try { TaskStore.all(ctx).forEach { ta.put(it) } } catch (_: Exception) {}
@@ -71,6 +71,7 @@ object Backup {
         val ca = JSONArray(); try { ClipStore.all(ctx).forEach { ca.put(it) } } catch (_: Exception) {}
         o.put("clips", ca)
         try { val pf = File(ctx.filesDir, "playlists.json"); if (pf.exists()) o.put("playlists", JSONObject(pf.readText())) } catch (_: Exception) {}
+        try { o.put("nova_contacts", NovaContacts.toJsonArray(ctx)) } catch (_: Exception) {}
         return o.toString(2)
     }
 
@@ -87,8 +88,8 @@ object Backup {
             }
         }
         o.optJSONObject("settings")?.let { s ->
-            ed.putBoolean("wake", s.optBoolean("wake", true)).putBoolean("bubble", s.optBoolean("bubble", true))
-                .putBoolean("auto", s.optBoolean("auto", false)).putInt("vol", s.optInt("vol", 100)).putBoolean("college", s.optBoolean("college", false))
+            ed.putBoolean("wake", false).putBoolean("bubble", s.optBoolean("bubble", true))
+                .putBoolean("auto", s.optBoolean("auto", false)).putInt("vol", s.optInt("vol", 100)).putBoolean("college", false)
         }
         ed.apply()
         fun merge(key: String, name: String): Int {
@@ -118,8 +119,9 @@ object Backup {
             for (i in 0 until a.length()) { val j = a.optJSONObject(i) ?: continue; if (j.optString("text") !in have) ClipStore.add(ctx, j.optString("text"), j.optString("about")) }
         }
         o.optJSONObject("playlists")?.let { try { File(ctx.filesDir, "playlists.json").writeText(it.toString()) } catch (_: Exception) {} }
+        o.optJSONArray("nova_contacts")?.let { try { NovaContacts.importJsonArray(ctx, it) } catch (_: Exception) {} }
         saveProfile(ctx); saveTasks(ctx)
-        return "Wapas aaya: $nn notes, $nl log, $nt reminders, clipboard + playlists (profile + settings bhi)"
+        return "Wapas aaya: $nn notes, $nl log, $nt reminders, NOVA contacts, clipboard + playlists (profile + settings bhi)"
     }
 
     /** App ki apni files khali hon (naya install) to /sdcard/NOVA se wapas le aao. */
@@ -151,12 +153,17 @@ object Backup {
                     if (at > now && (until == 0L || at <= until)) TaskStore.addRestored(ctx, at, t.optString("text"), t.optBoolean("rep"), ev, until)
                 }
             }
+            val ncf = File(ctx.filesDir, "nova_contacts.json")
+            val bnc = File(d, "nova_contacts.json")
+            if (!ncf.exists() && bnc.exists()) bnc.copyTo(ncf, overwrite = true)
         } catch (_: Exception) {}
     }
 
     /** Padhne layak poora export: yaad ki baatein, reminders, clipboard, playlists, poori chat. */
     fun exportText(ctx: Context): String {
-        val sb = StringBuilder("NOVA EXPORT - " + java.util.Date() + "\n\n=== YAAD KI BAATEIN ===\n")
+        val sb = StringBuilder("NOVA EXPORT - " + java.util.Date() + "\n\n=== NOVA PRIVATE CONTACTS ===\n")
+        try { sb.append(NovaContacts.formatList(ctx)).append('\n') } catch (_: Exception) {}
+        sb.append("\n=== YAAD KI BAATEIN ===\n")
         try { Memory.notes(ctx).forEach { sb.append(it).append('\n') } } catch (_: Exception) {}
         sb.append("\n=== REMINDERS ===\n")
         try { TaskStore.all(ctx).forEach { sb.append(TaskStore.describe(it)).append('\n') } } catch (_: Exception) {}

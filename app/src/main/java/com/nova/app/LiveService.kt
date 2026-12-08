@@ -6,11 +6,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
-/** Live call foreground service mein chalti hai, taake YouTube/doosri app khulne par bhi mic chalta rahe. */
+/** Live call foreground service mein chalti hai, taake screen off/lock ya doosri app khulne par bhi mic chalta rahe. */
 class LiveService : Service() {
     companion object {
         @Volatile var instance: LiveService? = null
@@ -26,6 +28,8 @@ class LiveService : Service() {
 
     private var client: LiveClient? = null
     private var bubble: Bubble? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var chargingRx: ChargingReceiver? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -36,7 +40,7 @@ class LiveService : Service() {
         val n = Notification.Builder(this, "nova_live")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("NOVA live")
-            .setContentText("Sun rahi hoon - app kholne ke liye tap karo")
+            .setContentText("Always listening - screen off ho tab bhi baat jaari rahegi")
             .setContentIntent(pi).build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -45,9 +49,28 @@ class LiveService : Service() {
         }
         instance = this
         Memory.init(this)
+        if (wakeLock == null) {
+            try {
+                val pm = getSystemService(POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nova:live_voice").apply { acquire() }
+            } catch (_: Throwable) {}
+        }
+        if (chargingRx == null) {
+            try {
+                val rx = ChargingReceiver()
+                val f = IntentFilter().apply {
+                    addAction(Intent.ACTION_POWER_CONNECTED)
+                    addAction(Intent.ACTION_POWER_DISCONNECTED)
+                    addAction(Intent.ACTION_BATTERY_CHANGED)
+                }
+                if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, f, RECEIVER_EXPORTED) else registerReceiver(rx, f)
+                chargingRx = rx
+            } catch (_: Throwable) {}
+        }
 
         if (client == null) {
             val p = getSharedPreferences("nova", MODE_PRIVATE)
+            p.edit().putBoolean("wake", false).putBoolean("college", false).apply()
             val key = Keys.active(this)
             if (key.isEmpty()) { report("API key nahi mili - Setup mein daalo"); onEnd?.invoke(); stopSelf(); return START_NOT_STICKY }
             val persona = Personas.current(this)
@@ -61,19 +84,17 @@ class LiveService : Service() {
             liveClient = c
             if (p.getBoolean("bubble", true) && android.provider.Settings.canDrawOverlays(this)) {
                 val items = listOf<Pair<String, () -> Unit>>(
-                    "🎙 Bulao / Sulao" to { c.toggleActive() },
                     "🎤 Mic mute / unmute" to { c.setMicMuted(!Vol.micMuted) },
                     "🔇 NOVA awaaz mute / unmute" to { Vol.speakerMuted = !Vol.speakerMuted; report(if (Vol.speakerMuted) "NOVA ki awaaz mute - text se baat karo" else "NOVA ki awaaz ON") },
                     "🔉 Volume kam" to { vol(false) },
                     "🔊 Volume zyada" to { vol(true) },
-                    "🎓 College mode" to { toggleCollege(c) },
                     "⏭ Ads auto-skip ON/OFF" to { toggleAds() },
                     "📋 Clipboard save" to { Thread { val r = ClipStore.grabBlocking(applicationContext); android.os.Handler(android.os.Looper.getMainLooper()).post { report(r) } }.start() },
                     "🎵 Music pause / play" to { report(if (MusicPlayer.isPlaying()) MusicPlayer.pause() else MusicPlayer.resume()) },
                     "💾 Backup abhi" to { Thread { val r = Backup.backupToDownloads(applicationContext); android.os.Handler(android.os.Looper.getMainLooper()).post { report(r) } }.start() },
                     "⛔ Off NOVA" to { c.stop() }
                 )
-                val b = Bubble(this, { c.toggleActive() }, {}, items)
+                val b = Bubble(this, { c.setMicMuted(!Vol.micMuted) }, {}, items)
                 bubble = b; b.show()
                 c.onActive = { a -> b.setActive(a) }
             }
@@ -96,18 +117,13 @@ class LiveService : Service() {
         try { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, d, android.media.AudioManager.FLAG_SHOW_UI) } catch (_: Exception) {}
     }
 
-    /** College / dosto ke beech: sirf "NOVA" bolne par jagegi aur bahut chhota jawab degi. */
-    private fun toggleCollege(c: LiveClient) {
-        val p = getSharedPreferences("nova", MODE_PRIVATE)
-        val on = !p.getBoolean("college", false)
-        p.edit().putBoolean("college", on).putBoolean("wake", true).apply()
-        report(if (on) "🎓 College mode ON - sirf 'NOVA' bolne par, chhota jawab" else "College mode OFF")
-        c.enterPassive()
-    }
-
     private fun report(s: String) { lastStatus = s; onStatus?.invoke(s) }
 
     override fun onDestroy() {
+        try { chargingRx?.let { unregisterReceiver(it) } } catch (_: Throwable) {}
+        chargingRx = null
+        try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Throwable) {}
+        wakeLock = null
         bubble?.hide(); bubble = null
         client?.stop(); client = null; liveClient = null
         if (instance === this) instance = null

@@ -46,7 +46,7 @@ object Themes {
 
     fun all(ctx: Context): List<Theme> = builtin + customThemes(ctx)
     fun byId(ctx: Context, id: String): Theme = all(ctx).firstOrNull { it.id == id } ?: builtin[0]
-    fun current(ctx: Context): Theme = byId(ctx, prefs(ctx).getString("theme", "h1") ?: "h1")
+    fun current(ctx: Context): Theme = byId(ctx, prefs(ctx).getString("theme", "w3d_crimson") ?: "w3d_crimson")
     fun set(ctx: Context, id: String) { prefs(ctx).edit().putString("theme", id).apply() }
 
     private fun res(ctx: Context, name: String): Bitmap? = try {
@@ -57,6 +57,12 @@ object Themes {
     fun wallpaper(ctx: Context, t: Theme): Bitmap? {
         if (t.custom) {
             return try { BitmapFactory.decodeFile(File(dir(ctx), t.id + ".jpg").path) } catch (_: Throwable) { null }
+        }
+        if (t.id == "w3d_crimson") {
+            res(ctx, "img_wall_3d_crimson")?.let { return it }
+        }
+        if (t.id == "w3d_holo") {
+            res(ctx, "img_wall_3d_holo")?.let { return it }
         }
         if (t.id in setOf("h1", "h2", "h3", "h4")) {
             res(ctx, "wp_" + t.id)?.let { return it }
@@ -71,6 +77,22 @@ object Themes {
     /** Thumbnail for wallpaper widget picker */
     fun thumb(ctx: Context, t: Theme): Bitmap? {
         if (!t.custom) {
+            if (t.id == "w3d_crimson" || t.id == "w3d_holo") {
+                val resName = if (t.id == "w3d_crimson") "img_wall_3d_crimson" else "img_wall_3d_holo"
+                val rid = ctx.resources.getIdentifier(resName, "drawable", ctx.packageName)
+                if (rid != 0) {
+                    try {
+                        val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        val b = BitmapFactory.decodeResource(ctx.resources, rid, o)
+                        if (b != null) {
+                            val s = minOf(b.width, b.height)
+                            val l = (b.width - s) / 2
+                            val top = ((b.height - s) * 0.35f).toInt().coerceAtLeast(0)
+                            return Bitmap.createBitmap(b, l, top, s, s)
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
             if (t.id in setOf("h1", "h2", "h3", "h4")) {
                 res(ctx, "thumb_" + t.id)?.let { return it }
             }

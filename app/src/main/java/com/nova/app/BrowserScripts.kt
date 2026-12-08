@@ -55,6 +55,7 @@ object BrowserScripts {
     <a class="dial" href="https://chatgpt.com/"><div class="dot">C</div><span>ChatGPT</span></a>
     <a class="dial" href="https://claude.ai/"><div class="dot">A</div><span>Claude</span></a>
     <a class="dial" href="https://gemini.google.com/"><div class="dot">✦</div><span>Gemini</span></a>
+    <a class="dial" href="https://web.whatsapp.com/"><div class="dot" style="background:#134e3a;color:#25d366">💬</div><span>WA Web</span></a>
     <a class="dial" href="https://github.com/"><div class="dot">⌥</div><span>GitHub</span></a>
     <a class="dial" href="https://dailypakistan.com.pk/"><div class="dot">📰</div><span>Daily PK</span></a>
     <a class="dial" href="https://en.m.wikipedia.org/"><div class="dot">W</div><span>Wikipedia</span></a>

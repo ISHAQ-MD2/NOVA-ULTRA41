@@ -1,9 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <gradient
-        android:angle="0"
-        android:startColor="@color/sunset_pink"
-        android:endColor="@color/sunset_orange"
-        android:type="linear" />
-    <corners android:radius="28dp" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer soft 3D shadow/glow rim -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#2E000000" />
+            <corners android:radius="28dp" />
+        </shape>
+    </item>
+    <!-- Primary translucent crimson-indigo 3D glass capsule -->
+    <item android:bottom="2dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="0"
+                android:startColor="#DCFF2E58"
+                android:centerColor="#D89E133B"
+                android:endColor="#DC2B4FA8"
+                android:type="linear" />
+            <corners android:radius="28dp" />
+            <stroke android:width="1.2dp" android:color="#88FFFFFF" />
+        </shape>
+    </item>
+    <!-- Upper convex glass highlight sheen -->
+    <item android:bottom="16dp" android:left="2dp" android:right="2dp" android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:startColor="#3BFFFFFF"
+                android:endColor="#00FFFFFF"
+                android:type="linear" />
+            <corners android:radius="26dp" />
+        </shape>
+    </item>
+</layer-list>

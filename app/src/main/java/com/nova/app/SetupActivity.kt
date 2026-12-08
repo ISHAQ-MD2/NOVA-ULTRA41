@@ -26,6 +26,7 @@ class SetupActivity : Activity() {
     }
 
     private lateinit var box: LinearLayout
+    private var agentKeysInfo: TextView? = null
     private val rows = mutableListOf<Triple<TextView, () -> Boolean, String>>()
 
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
@@ -46,14 +47,24 @@ class SetupActivity : Activity() {
 
         head("1) API Key & Operator Name")
         val key = edit("Gemini API key", password = true)
-        key.hint = if ((prefs.getString("k", "") ?: "").isEmpty()) "Gemini API key" else "saved - enter new key to replace"
+        key.hint = if (Keys.activeShared(this).isEmpty()) "Gemini API key" else "saved - enter new key to replace"
         val name = edit("Operator Name (ISHAQ)"); name.setText(Personas.userName(this))
+        val infoTv = TextView(this).apply { setTextColor(SunsetColors.TEXT_SECONDARY); textSize = 12.5f }
+        agentKeysInfo = infoTv
+        fun updateAgentKeySummary() = refreshAgentKeySummary()
+        updateAgentKeySummary()
         btn("💾 Save") {
             val e = prefs.edit().putString("u", name.text.toString().trim())
+            e.apply()
             val k = key.text.toString().trim()
-            if (k.isNotEmpty()) e.putString("k", Crypto.enc(k))
-            e.apply(); Backup.saveProfile(this)
-            Toast.makeText(this, "Saved - yaaddaasht, reminders aur contacts wahin hain, kuch nahi bhoola", Toast.LENGTH_LONG).show(); key.setText("")
+            if (k.isNotEmpty()) Keys.savePrimary(this, k)
+            Backup.saveProfile(this)
+            updateAgentKeySummary()
+            Toast.makeText(this, "Saved - sab empty agents mein NOVA key auto lag gayi", Toast.LENGTH_LONG).show(); key.setText("")
+        }
+        box.addView(infoTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(2) })
+        btn("🔑 17 Agent API Keys Add Karein (Har Agent Ki Apni Key)") {
+            startActivity(Intent(this, AgentKeysActivity::class.java))
         }
 
         btn("🌐 Internet / Google server test") {
@@ -70,11 +81,20 @@ class SetupActivity : Activity() {
         btn("Model save") { prefs.edit().putString("model", ev.text.toString().trim()).apply(); Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show() }
 
         head("2) Permissions (sab zaroori hain)")
-        row("Mic, Notifications, Contacts, Call",
-            { granted(Manifest.permission.RECORD_AUDIO) && granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.CALL_PHONE) && granted(Manifest.permission.READ_CALENDAR) &&
+        row("Mic, Notifications, Contacts, Call & Auto-Answer",
+            { granted(Manifest.permission.RECORD_AUDIO) && granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.CALL_PHONE) &&
+                granted(Manifest.permission.READ_PHONE_STATE) && granted(Manifest.permission.ANSWER_PHONE_CALLS) && granted(Manifest.permission.READ_CALENDAR) &&
                 (Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)) }, "Allow karo") {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS,
-                Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CALENDAR), 2)
+            requestPermissions(arrayOf(
+                Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS,
+                Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE,
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.ANSWER_PHONE_CALLS,
+                Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CALENDAR
+            ), 2)
+        }
+        row("WhatsApp Incoming Call Auto-Answer (Notification Access)", { CallAssistant.isNotificationListenerEnabled(this) }, "Notification Access kholo") {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
+            Toast.makeText(this, "NOVA WhatsApp Call Listener ON karein", Toast.LENGTH_LONG).show()
         }
         row("Files / Gallery access (photo, video, Download folder bhejne ke liye)", { filesOk() }, "Allow karo") {
             val need = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
@@ -142,7 +162,21 @@ class SetupActivity : Activity() {
     override fun onResume() { super.onResume(); refresh() }
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) { super.onRequestPermissionsResult(c, p, r); refresh() }
 
-    private fun refresh() { rows.forEach { (tv, ok, label) -> tv.text = (if (ok()) "✅ " else "❌ ") + label } }
+    private fun refreshAgentKeySummary() {
+        val custom = Keys.customAgentCount(this)
+        val auto = NovaAgents.ALL.size - custom
+        val mainOk = Keys.all(this).isNotEmpty()
+        agentKeysInfo?.text = if (mainOk) {
+            "17 Agents Keys: $custom Apni Key • $auto Auto (NOVA Main Key)"
+        } else {
+            "17 Agents Keys: Main Key ya 17 Agent Keys daalein"
+        }
+    }
+
+    private fun refresh() {
+        rows.forEach { (tv, ok, label) -> tv.text = (if (ok()) "✅ " else "❌ ") + label }
+        refreshAgentKeySummary()
+    }
 
     private fun head(t: String) = box.addView(TextView(this).apply { text = t; textSize = 17f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(SunsetColors.CORAL); setPadding(0, dp(20), 0, dp(6)) })
     private fun text(t: String) = box.addView(TextView(this).apply { text = t; setTextColor(SunsetColors.TEXT_SECONDARY) })

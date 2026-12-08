@@ -23,6 +23,7 @@ class PersonaActivity : Activity() {
     private lateinit var profileSummaryTitle: TextView
     private lateinit var profileSummarySub: TextView
     private lateinit var nameEt: EditText
+    private lateinit var voiceStatusTv: TextView
 
     private var selectedPersonaId = "nova_pro"
     private var selectedVoice = "Aoede"
@@ -35,8 +36,8 @@ class PersonaActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        window.statusBarColor = SunsetColors.PEACH_TOP
-        window.navigationBarColor = SunsetColors.PEACH_BOTTOM
+        window.statusBarColor = Color.parseColor("#070D1E")
+        window.navigationBarColor = Color.parseColor("#080D1B")
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         I18n.applyDirection(this)
 
@@ -168,11 +169,7 @@ class PersonaActivity : Activity() {
             textSize = 15.5f
             setSingleLine()
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#B6ACA7"))
-            }
+            background = SunsetUiHelper.glassInput(this@PersonaActivity, 14)
             contentDescription = "Operator name field"
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -185,12 +182,19 @@ class PersonaActivity : Activity() {
 
         // Voice Tone Section
         content.addView(TextView(this).apply {
-            text = "Voice Tone"
+            text = "Online Human Voice (Live + Calls + Voice Notes)"
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(SunsetColors.PINK)
-            setPadding(dp(4), dp(4), dp(4), dp(8))
+            setPadding(dp(4), dp(4), dp(4), dp(2))
         })
+        voiceStatusTv = TextView(this).apply {
+            text = "Real HD girl & boy voices (same voice online & in calls). Tap Test to listen."
+            textSize = 12f
+            setTextColor(SunsetColors.TEXT_SECONDARY)
+            setPadding(dp(4), 0, dp(4), dp(8))
+        }
+        content.addView(voiceStatusTv)
         val voiceCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(6), dp(14), dp(6))
@@ -201,7 +205,7 @@ class PersonaActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(52)
-                setPadding(dp(4), dp(10), dp(4), dp(10))
+                setPadding(dp(4), dp(8), dp(4), dp(8))
                 contentDescription = vLabel
                 setOnClickListener {
                     selectedVoice = vName
@@ -211,12 +215,38 @@ class PersonaActivity : Activity() {
             val radioDot = View(this)
             val tv = TextView(this).apply {
                 text = vLabel
-                textSize = 14.5f
+                textSize = 14f
                 setTextColor(SunsetColors.TEXT_PRIMARY)
-                setPadding(dp(12), 0, 0, 0)
+                setPadding(dp(12), 0, dp(8), 0)
+            }
+            val testBtn = TextView(this).apply {
+                text = "▶ Test"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(SunsetColors.CORAL)
+                gravity = Gravity.CENTER
+                minimumWidth = dp(64)
+                minimumHeight = dp(48)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(SunsetColors.CORAL_BG)
+                    setStroke(dp(1), Color.parseColor("#FF997A"))
+                }
+                contentDescription = "Test $vName online voice"
+                setOnClickListener {
+                    selectedVoice = vName
+                    refreshSelection()
+                    val uName = nameEt.text.toString().trim().ifEmpty { "ISHAQ" }
+                    val sample = "Assalam o Alaikum $uName, main NOVA hoon. Meri yeh online awaaz aapko kaisi lagi?"
+                    GeminiVoiceSynth.playPreviewAsync(this@PersonaActivity, vName, sample) { st ->
+                        voiceStatusTv.text = st
+                    }
+                }
             }
             vRow.addView(radioDot, lp(dp(22), dp(22)))
             vRow.addView(tv, lp(0, -2, 1f))
+            vRow.addView(testBtn, lp(-2, dp(48)))
             voiceRows[vName] = vRow to radioDot
             voiceCard.addView(vRow)
             if (idx < Personas.VOICES.lastIndex) {
@@ -305,8 +335,8 @@ class PersonaActivity : Activity() {
             setPadding(dp(8), dp(2), dp(8), dp(2))
             background = GradientDrawable().apply {
                 cornerRadius = dp(99).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#D5DCE6"))
+                setColor(SunsetColors.BLUE_BG)
+                setStroke(dp(1), Color.parseColor("#6638BDF8"))
             }
         }
         headRow.addView(tagView, lp(-2, -2).apply { leftMargin = dp(8) })
@@ -332,7 +362,7 @@ class PersonaActivity : Activity() {
             val layer = android.graphics.drawable.LayerDrawable(arrayOf(
                 GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.WHITE)
+                    setColor(Color.parseColor("#10172B"))
                     setStroke(dp(2), SunsetColors.CORAL)
                 },
                 GradientDrawable().apply {
@@ -392,6 +422,12 @@ class PersonaActivity : Activity() {
                 stopService(android.content.Intent(this, LiveService::class.java))
             } catch (_: Exception) {}
         }
+        GeminiVoiceSynth.stopPreview()
         finish()
+    }
+
+    override fun onDestroy() {
+        GeminiVoiceSynth.stopPreview()
+        super.onDestroy()
     }
 }

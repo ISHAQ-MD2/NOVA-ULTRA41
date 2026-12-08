@@ -58,6 +58,7 @@ class CharacterView(c: Context) : View(c) {
     private val pts = ArrayList<Pt>()
     private val leaf = Path().apply { moveTo(0f, -1f); quadTo(0.95f, -0.15f, 0f, 1f); quadTo(-0.95f, -0.15f, 0f, -1f); close() }
     private val wr = RectF()
+    private val themeLiveFx by lazy { ThemeLiveFx() }
 
     init { setTheme(theme) }
 
@@ -341,11 +342,13 @@ class CharacterView(c: Context) : View(c) {
         wr.set(dx, dy, dx + dw, dy + dh)
 
         val bgSrc = wallBlur ?: w
-        if (bgSrc != null) c.drawBitmap(bgSrc, null, wr, bm)
-        if (bgBlurLevel > 0) {
-            p.style = Paint.Style.FILL; p.color = Color.argb((bgBlurLevel * 0.9f).toInt().coerceAtMost(95), 0, 0, 0)
-            c.drawRect(wr, p)
-        }
+        themeLiveFx.draw(
+            c, theme, bgSrc, W, H, dt,
+            panX = 0f,
+            ax = WallData.ax,
+            ay = WallData.ay,
+            dimOverlayAlpha = if (bgBlurLevel > 0) (bgBlurLevel * 0.7f).toInt().coerceAtMost(85) else if (theme.id == "h3") 0 else 28
+        )
 
         p.style = Paint.Style.FILL
         if (!wallpaperMode) {

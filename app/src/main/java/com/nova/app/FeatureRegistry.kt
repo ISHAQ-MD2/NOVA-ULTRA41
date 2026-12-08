@@ -72,8 +72,8 @@ object FeatureRegistry {
 
         // Extra Features (51 - 100)
         FeatureModule(51, "feat_lock_wp", "Lock-Screen-Only Wallpaper", "System & Tools", "Apply wallpaper specifically to Lock Screen"),
-        FeatureModule(52, "feat_charging_anim", "Charging Reverse Countdown", "System & Tools", "Show charging ETA animation on plug-in", false),
-        FeatureModule(53, "feat_charging_sync", "1%-Per-Cycle Charge Sync", "System & Tools", "Smooth 1% incremental charge sync"),
+        FeatureModule(52, "feat_charging_anim", "Lock-Screen Charging Animation", "System & Tools", "Lock-screen charging animation, ETA countdown & 0-100 cycle counter", true),
+        FeatureModule(53, "feat_charging_sync", "0-100 Cycle Charge Counter", "System & Tools", "0-100 counter that increments battery % on each full cycle"),
         FeatureModule(54, "feat_wp_variety", "32+ Live Wallpaper Themes", "System & Tools", "Cyber, gradient, starlight & matrix styles"),
         FeatureModule(55, "nb_night", "Per-App / Browser Dark Mode", "System & Tools", "Dark rendering toggle for web & UI"),
         FeatureModule(56, "feat_qs_tile", "Quick Settings Tile", "System & Tools", "Launch NOVA from Quick Settings shade"),
@@ -120,7 +120,8 @@ object FeatureRegistry {
         FeatureModule(97, "feat_hidden_vault", "Encrypted Hidden File Vault", "Security & Privacy", "AES-encrypted private files (.nova)"),
         FeatureModule(98, "feat_sos", "Emergency SOS (User Triggered)", "Security & Privacy", "Manual SOS SMS + GPS location link"),
         FeatureModule(99, "consent_bug_report", "Bug Report & Logs (Consent)", "System & Tools", "Preview & export diagnostics with consent", false, true),
-        FeatureModule(100, "feat_master_toggles", "All-Module Feature Toggles", "System & Tools", "Searchable control for every module")
+        FeatureModule(100, "feat_master_toggles", "All-Module Feature Toggles", "System & Tools", "Searchable control for every module"),
+        FeatureModule(101, "feat_call_assistant", "AI Call Assistant & Screening", "Voice & AI", "Outgoing SIM/WhatsApp ask & incoming call auto-answer rules")
     )
 
     fun isEnabled(ctx: Context, mod: FeatureModule): Boolean =

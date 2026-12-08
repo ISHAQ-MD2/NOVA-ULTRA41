@@ -194,9 +194,7 @@ class AgentService : Service() {
         val n = android.app.Notification.Builder(this, "nova_agent").setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("NOVA kaam kar rahi hai").setContentText(text.take(100)).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(2, n)
-        @Suppress("DEPRECATION")
-        val wl = getSystemService(PowerManager::class.java).newWakeLock(
-            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE, "nova:agent")
+        val wl = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nova:agent")
         wl.acquire(10 * 60 * 1000L)
         Thread {
             try {

@@ -35,16 +35,35 @@ class NovaAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean { instance = null; try { presentRx?.let { unregisterReceiver(it) } } catch (_: Exception) {}; return super.onUnbind(intent) }
     override fun onDestroy() { instance = null; super.onDestroy() }
     private var lastAdCheck = 0L
+    private var lastCallUiCheck = 0L
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         if (e == null) return
         val t = e.eventType
         if (t != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = e.packageName?.toString() ?: return
+        if (pkg == packageName || pkg == "com.termux") return
+
         val now = System.currentTimeMillis()
+        // Incoming call UI fallback when notifications are suppressed or dialer uses full-screen UI
+        if (now - lastCallUiCheck >= 1000L && getSharedPreferences("nova", MODE_PRIVATE).getBoolean("feat_call_assistant", true)) {
+            val isCallPkg = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" ||
+                pkg.contains("incallui", true) || pkg.contains("dialer", true) || pkg == "com.android.server.telecom"
+            if (isCallPkg) {
+                lastCallUiCheck = now
+                try {
+                    val (isIncoming, isWa) = looksLikeIncomingCallUi(pkg)
+                    if (isIncoming) {
+                        val caller = extractIncomingCallerName()
+                        CallAssistant.onIncomingCallUiDetected(applicationContext, caller, if (isWa) "whatsapp" else "sim")
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        if (pkg.startsWith("com.android.systemui")) return
         if (now - lastAdCheck < 1200) return
         lastAdCheck = now
         if (!getSharedPreferences("nova", MODE_PRIVATE).getBoolean("adskip", true)) return
-        val pkg = e.packageName?.toString() ?: return
-        if (pkg == packageName || pkg == "com.termux" || pkg.startsWith("com.android.systemui")) return
         try { skipAd(pkg) } catch (_: Exception) {}
     }
 
@@ -127,45 +146,86 @@ class NovaAccessibilityService : AccessibilityService() {
     @Volatile var lastHoldFound = false
 
     /**
-     * v30: WhatsApp chat mein AAYI HUI voice message bubble ka "play" button bhi content-description "Voice message" rakhta hai -
-     * isi se pehle ye galti se usi par tap kar deta tha (dusre bande ki voice sunne lagta, naya record nahi hota).
-     * Fix: compose bar (screen ke neeche ~18%) ke andar wala hi button lena, upar chat list ke bubbles ignore karna.
+     * Strictly locates WhatsApp's bottom-right compose-bar Voice Record button:
+     * - Prefers exact resource-id `voice_note_btn`
+     * - Or requires right-corner (`centerX >= 76%` width) AND bottom bar (`top >= 82%` height or vertically aligned with compose EditText)
+     * - Never clicks chat message bubbles on the left/middle!
      */
     private fun findMic(labels: List<String>): Rect? {
         val root = rootInActiveWindow ?: return null
         val dm = resources.displayMetrics
-        val bottomZone = dm.heightPixels * 0.80f
-        var found: AccessibilityNodeInfo? = null
-        var edit: AccessibilityNodeInfo? = null
+        val minTop = (dm.heightPixels * 0.80f).toInt()
+        val minRightCenterX = (dm.widthPixels * 0.76f).toInt()
         val r0 = Rect()
+
+        var idMatch: Rect? = null
+        var editRect: Rect? = null
+        var bestBtn: Rect? = null
+
         fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null || found != null) return
-            val t = n.text?.toString()?.trim(); val d = n.contentDescription?.toString()?.trim()
-            if (n.isEditable && edit == null) edit = n
-            if (n.isVisibleToUser && labels.any { l ->
-                    (t != null && t.length < 40 && t.contains(l, true)) || (d != null && d.length < 40 && d.contains(l, true)) }) {
-                n.getBoundsInScreen(r0)
-                if (r0.top >= bottomZone) { found = n; return }   // sirf neeche ka compose-bar button, chat bubble nahi
+            if (n == null) return
+            if (n.isVisibleToUser) {
+                if (n.isEditable && editRect == null) {
+                    n.getBoundsInScreen(r0)
+                    if (r0.top >= (dm.heightPixels * 0.55f).toInt() && r0.width() > 0) {
+                        editRect = Rect(r0)
+                    }
+                }
+                val id = n.viewIdResourceName?.lowercase().orEmpty()
+                if (id.endsWith("voice_note_btn") || id.endsWith("record_button")) {
+                    n.getBoundsInScreen(r0)
+                    if (r0.width() > 0 && r0.height() > 0) idMatch = Rect(r0)
+                }
+                val t = n.text?.toString()?.trim()
+                val d = n.contentDescription?.toString()?.trim()
+                if (labels.any { l ->
+                        (t != null && t.length < 40 && t.contains(l, true)) ||
+                            (d != null && d.length < 40 && d.contains(l, true))
+                    }) {
+                    n.getBoundsInScreen(r0)
+                    if (r0.width() > 0 && r0.height() > 0 && r0.centerX() >= minRightCenterX && r0.top >= minTop) {
+                        if (bestBtn == null || r0.centerY() > bestBtn!!.centerY()) {
+                            bestBtn = Rect(r0)
+                        }
+                    }
+                }
             }
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         walk(root)
-        val r = Rect()
-        val n = found
-        if (n != null) { n.getBoundsInScreen(r); return if (r.width() > 0) r else null }
-        val e = edit ?: return null
-        val er = Rect(); e.getBoundsInScreen(er)
-        val x = dm.widthPixels - (32 * dm.density).toInt()
-        r.set(x - 4, er.centerY() - 4, x + 4, er.centerY() + 4)
-        return r
+
+        if (idMatch != null) return idMatch
+        val e = editRect
+        if (bestBtn != null) {
+            // Confirm bestBtn is at or below the compose row (not an accidental item above Message box)
+            if (e == null || bestBtn!!.centerY() >= e.top - (24 * dm.density).toInt()) {
+                return bestBtn
+            }
+        }
+        if (e != null) {
+            val x = dm.widthPixels - (30 * dm.density).toInt()
+            return Rect(x - 6, e.centerY() - 6, x + 6, e.centerY() + 6)
+        }
+        return null
     }
+
+    /** Clears any accidental selected message / emoji reaction overlay inside WhatsApp chat. */
+    fun clearChatSelectionIfActive() {
+        val txt = dumpText(1200).lowercase()
+        if (txt.contains("react with") || txt.contains("add reaction") || txt.contains("selected")) {
+            back()
+            Thread.sleep(500)
+        }
+    }
+
+    fun hasMicButton(labels: List<String>): Boolean = findMic(labels) != null
 
     /** Mic dabao -> thodi der pakdo -> upar swipe karo: WhatsApp recording lock (haath hata sakte ho). */
     fun lockVoiceRecording(labels: List<String>): Boolean {
         val r = findMic(labels) ?: return false
         val x = r.centerX().toFloat(); val y = r.centerY().toFloat()
-        val up = 260 * resources.displayMetrics.density
-        val s1 = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 800, true)
+        val up = 240 * resources.displayMetrics.density
+        val s1 = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 850, true)
         val l1 = CountDownLatch(1); val ok1 = AtomicBoolean(false)
         if (!dispatchGesture(GestureDescription.Builder().addStroke(s1).build(), object : GestureResultCallback() {
             override fun onCompleted(d: GestureDescription?) { ok1.set(true); l1.countDown() }
@@ -173,14 +233,17 @@ class NovaAccessibilityService : AccessibilityService() {
         }, null)) return false
         l1.await(3, TimeUnit.SECONDS)
         if (!ok1.get()) return false
-        val s2 = s1.continueStroke(Path().apply { moveTo(x, y); lineTo(x, y - up) }, 0, 500, false)
+        val s2 = s1.continueStroke(Path().apply { moveTo(x, y); lineTo(x, y - up) }, 0, 450, false)
         val l2 = CountDownLatch(1); val ok2 = AtomicBoolean(false)
         if (!dispatchGesture(GestureDescription.Builder().addStroke(s2).build(), object : GestureResultCallback() {
             override fun onCompleted(d: GestureDescription?) { ok2.set(true); l2.countDown() }
             override fun onCancelled(d: GestureDescription?) { l2.countDown() }
         }, null)) return false
         l2.await(3, TimeUnit.SECONDS)
-        return ok2.get()
+        if (!ok2.get()) return false
+        Thread.sleep(650)
+        val txt = dumpText(1200).lowercase()
+        return txt.contains("send") || txt.contains("delete") || txt.contains("pause") || Regex("\\b0:\\d{2}\\b").containsMatchIn(txt)
     }
 
     /** Chat taiyar hai? (message box ya voice button screen par aa gaya) */
@@ -197,29 +260,7 @@ class NovaAccessibilityService : AccessibilityService() {
 
     fun holdByLabel(labels: List<String>, ms: Long): Boolean {
         lastHoldFound = false
-        val root = rootInActiveWindow ?: return false
-        var found: AccessibilityNodeInfo? = null
-        var edit: AccessibilityNodeInfo? = null
-        fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null || found != null) return
-            val t = n.text?.toString()?.trim(); val d = n.contentDescription?.toString()?.trim()
-            if (n.isEditable && edit == null) edit = n
-            if (n.isVisibleToUser && labels.any { l ->
-                    (t != null && t.length < 40 && t.contains(l, true)) || (d != null && d.length < 40 && d.contains(l, true)) }) { found = n; return }
-            for (i in 0 until n.childCount) walk(n.getChild(i))
-        }
-        walk(root)
-        val r = Rect()
-        val n = found
-        if (n != null) n.getBoundsInScreen(r)
-        else {
-            // label nahi mila: message box ke seedhe haath par mic ka gol button hota hai
-            val e = edit ?: return false
-            val er = Rect(); e.getBoundsInScreen(er)
-            val dm = resources.displayMetrics
-            val x = dm.widthPixels - (32 * dm.density).toInt()
-            r.set(x - 4, er.centerY() - 4, x + 4, er.centerY() + 4)
-        }
+        val r = findMic(labels) ?: return false
         if (r.width() <= 0) return false
         lastHoldFound = true
         val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(
@@ -281,6 +322,16 @@ class NovaAccessibilityService : AccessibilityService() {
         return null
     }
 
+    fun hasActiveWindow(): Boolean = rootInActiveWindow != null
+
+    fun focusAndClickEditable(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root) ?: return false
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        return true
+    }
+
     fun typeText(s: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root) ?: return false
@@ -288,6 +339,235 @@ class NovaAccessibilityService : AccessibilityService() {
         val b = Bundle()
         b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, s)
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+    }
+
+    /** Tap a matching button in the top 24% toolbar only (avoids tapping chat bubbles). */
+    fun clickInTopBar(labels: List<String>): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val maxY = (resources.displayMetrics.heightPixels * 0.24f).toInt()
+        val r = Rect()
+        val exactHits = ArrayList<AccessibilityNodeInfo>()
+        val containsHits = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isVisibleToUser) {
+                n.getBoundsInScreen(r)
+                if (r.top in 0..maxY && r.width() > 0 && r.height() > 0) {
+                    val t = n.text?.toString()?.trim()
+                    val d = n.contentDescription?.toString()?.trim()
+                    if (labels.any { it.equals(t, true) || it.equals(d, true) }) {
+                        exactHits.add(n)
+                    } else if (labels.any { l ->
+                            (t != null && t.length < 36 && t.contains(l, true)) ||
+                                (d != null && d.length < 36 && d.contains(l, true))
+                        }) {
+                        containsHits.add(n)
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        val pick = exactHits.firstOrNull() ?: containsHits.firstOrNull() ?: return false
+        var x: AccessibilityNodeInfo? = pick
+        while (x != null) {
+            if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            x = x.parent
+        }
+        pick.getBoundsInScreen(r)
+        return if (r.width() > 0 && r.height() > 0) tap(r.centerX().toFloat(), r.centerY().toFloat()) else false
+    }
+
+    /** Tap the center contact/group title in WhatsApp's top bar to open Contact/Business Info. */
+    fun clickTopBarCenter(expectedName: String = ""): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val maxY = (h * 0.19f).toInt()
+        val minX = (w * 0.13f).toInt()
+        val maxX = (w * 0.72f).toInt()
+        val r = Rect()
+        val q = expectedName.trim()
+        val firstWord = q.split(Regex("\\s+")).firstOrNull()?.takeIf { it.length >= 2 } ?: q
+
+        var namedNode: AccessibilityNodeInfo? = null
+        var centerNode: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || namedNode != null) return
+            if (n.isVisibleToUser) {
+                n.getBoundsInScreen(r)
+                if (r.top in 0..maxY && r.centerX() in minX..maxX && r.width() > 0 && r.height() > 0) {
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    if (t.isNotEmpty() && !t.equals("Navigate up", true) && !t.equals("Back", true)) {
+                        if (q.isNotEmpty() && (t.contains(q, true) || t.contains(firstWord, true))) {
+                            namedNode = n
+                            return
+                        }
+                        if (centerNode == null && r.width() > (w * 0.12f)) {
+                            centerNode = n
+                        }
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        val pick = namedNode ?: centerNode
+        if (pick != null) {
+            var x: AccessibilityNodeInfo? = pick
+            while (x != null) {
+                if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                x = x.parent
+            }
+            pick.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0) return tap(r.centerX().toFloat(), r.centerY().toFloat())
+        }
+        // Fallback: tap center-top header where contact name sits in WhatsApp
+        return tap(w * 0.40f, h * 0.088f)
+    }
+
+    /** True ONLY when an actual WhatsApp / WhatsApp Business incoming/ringing/ongoing call window is active (never NOVA itself). */
+    fun isWhatsAppCallActive(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isEmpty() || pkg == packageName) return false
+        if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b" && pkg != "com.android.systemui") return false
+        val txt = dumpText(1400).lowercase()
+        if (txt.isBlank()) return false
+        if (pkg == "com.android.systemui") {
+            return txt.contains("tap to return to call") || txt.contains("return to call")
+        }
+        if (voiceReady()) return false
+        val hasStrongCallUi = txt.contains("end call") || txt.contains("turn off video") ||
+            txt.contains("tap to return to call") || txt.contains("return to call") ||
+            txt.contains("whatsapp voice call") || txt.contains("whatsapp video call") ||
+            (txt.contains("speaker") && txt.contains("mute")) ||
+            ((txt.contains("calling") || txt.contains("ringing")) && (txt.contains("mute") || txt.contains("speaker") || txt.contains("end-to-end encrypted")))
+        return hasStrongCallUi
+    }
+
+    /** True once WhatsApp call timer (e.g. 00:05) starts ticking — meaning the caller picked up. */
+    fun isWhatsAppCallConnected(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b" && pkg != "com.android.systemui") return false
+        val txt = dumpText(1200).lowercase()
+        if (txt.contains("tap to return to call") || txt.contains("return to call")) return true
+        if (voiceReady()) return false
+        val hasTimer = Regex("\\b\\d{1,2}:\\d{2}\\b").containsMatchIn(txt)
+        val hasControls = txt.contains("end call") || txt.contains("mute") || txt.contains("speaker")
+        return hasTimer && hasControls && !txt.contains("calling") && !txt.contains("ringing")
+    }
+
+    /** Taps the on-screen Speaker button in WhatsApp or Dialer call UI if it is not already selected/ON. */
+    fun ensureUiSpeakerOn(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg == packageName) return false
+        val targets = listOf("turn speaker on", "turn speaker off", "speakerphone", "speaker", "loudspeaker", "switch to speaker")
+        var match: AccessibilityNodeInfo? = null
+        val dm = resources.displayMetrics
+        val minBottomTop = (dm.heightPixels * 0.75f).toInt()
+        val bottomButtons = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        val rTmp = Rect()
+
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isVisibleToUser) {
+                val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val id = n.viewIdResourceName?.lowercase().orEmpty()
+                if (match == null) {
+                    if (d == "turn speaker off" || t == "turn speaker off") {
+                        match = n
+                    } else if (id.endsWith("speaker_btn") || id.endsWith("audio_route_button") || id.endsWith("speaker")) {
+                        match = n
+                    } else if (targets.any { it == t || it == d || d.contains(it) || t.contains(it) }) {
+                        match = n
+                    }
+                }
+                if (n.isClickable) {
+                    n.getBoundsInScreen(rTmp)
+                    if (rTmp.top >= minBottomTop && rTmp.width() in 40..(dm.widthPixels / 2) && rTmp.height() > 40) {
+                        bottomButtons.add(n to Rect(rTmp))
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+
+        var node = match
+        if (node == null && (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") && bottomButtons.size >= 4) {
+            val sorted = bottomButtons.distinctBy { it.second.centerX() }.sortedBy { it.second.centerX() }
+            // In WhatsApp call UI: [More, Speaker, Video, Mute, End] -> Speaker is index 1 (around x ~ 29% width)
+            val cand = sorted.firstOrNull { (_, r) ->
+                val cx = r.centerX().toFloat() / dm.widthPixels.coerceAtLeast(1)
+                cx in 0.19f..0.41f
+            } ?: sorted.getOrNull(1)
+            if (cand != null) {
+                val label = ((cand.first.contentDescription ?: cand.first.text)?.toString() ?: "").lowercase()
+                if (!label.contains("end") && !label.contains("mute") && !label.contains("more") && !label.contains("video")) {
+                    node = cand.first
+                }
+            }
+        }
+        val targetNode = node ?: return false
+
+        val desc = (targetNode.contentDescription ?: targetNode.text)?.toString()?.lowercase().orEmpty()
+        val p = targetNode.parent
+        val alreadyOn = desc.contains("turn speaker off") ||
+            (!desc.contains("turn speaker on") && (targetNode.isSelected || targetNode.isChecked || p?.isSelected == true || p?.isChecked == true))
+        if (alreadyOn) return true
+
+        val r = Rect()
+        targetNode.getBoundsInScreen(r)
+        // Always prefer real touch tap when coordinates exist — WhatsApp VoIP overlay ignores ACTION_CLICK on some OEMs
+        if (r.width() > 0 && r.height() > 0) {
+            if (tap(r.centerX().toFloat(), r.centerY().toFloat())) return true
+        }
+        var cur: AccessibilityNodeInfo? = targetNode
+        while (cur != null) {
+            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            cur = cur.parent
+        }
+        return false
+    }
+
+    private fun looksLikeIncomingCallUi(pkg: String): Pair<Boolean, Boolean> {
+        val txt = dumpText(1200).lowercase()
+        if (txt.isBlank()) return false to false
+        val isWa = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b"
+        val hasIncomingWords = txt.contains("incoming voice call") || txt.contains("incoming video call") ||
+            txt.contains("incoming call") || txt.contains("whatsapp voice call") ||
+            txt.contains("whatsapp video call") || txt.contains("swipe up to answer") ||
+            txt.contains("slide up to answer")
+        val hasAnswerAndDecline = (txt.contains("answer") || txt.contains("accept")) &&
+            (txt.contains("decline") || txt.contains("reject"))
+        return (hasIncomingWords || hasAnswerAndDecline) to isWa
+    }
+
+    private fun extractIncomingCallerName(): String {
+        val lines = dumpText(800).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val ignore = setOf("incoming", "voice call", "video call", "answer", "accept", "decline", "reject", "message", "remind", "whatsapp")
+        return lines.firstOrNull { line ->
+            val low = line.lowercase()
+            line.length in 2..40 && ignore.none { low.contains(it) }
+        } ?: ""
+    }
+
+    fun answerCallUiFallback(isWhatsApp: Boolean): Boolean {
+        if (clickExact(listOf("Answer", "Accept", "Pick up", "Audio", "Answer call"))) return true
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val txt = dumpText(800).lowercase()
+        if (isWhatsApp || txt.contains("swipe") || txt.contains("slide") || txt.contains("incoming")) {
+            // WhatsApp & ColorOS incoming call swipe-up gesture on center/right green button
+            return swipe(w * 0.5f, h * 0.84f, w * 0.5f, h * 0.32f, 450)
+        }
+        return false
     }
 
     /** Screen ke elements: label [clickable] @x,y  - model isse tap ki jagah dhoondta hai. */
@@ -330,6 +610,80 @@ class NovaAccessibilityService : AccessibilityService() {
         while (x != null) { if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true; x = x.parent }
         val r = Rect(); n.getBoundsInScreen(r)
         return if (r.width() > 0 && r.height() > 0) tap(r.centerX().toFloat(), r.centerY().toFloat()) else false
+    }
+
+    fun hasEditableField(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        return findEditable(root) != null
+    }
+
+    private fun findPinDigitNode(root: AccessibilityNodeInfo?, digit: Char): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val dStr = digit.toString()
+        var found: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || found != null) return
+            if (n.isVisibleToUser) {
+                val t = n.text?.toString()?.trim() ?: ""
+                val d = n.contentDescription?.toString()?.trim() ?: ""
+                val id = n.viewIdResourceName?.lowercase() ?: ""
+                val matchText = t == dStr || t.startsWith("$dStr\n") || t.startsWith("$dStr ")
+                val matchDesc = d == dStr || d.startsWith("$dStr,") || d.startsWith("$dStr ")
+                val matchId = id.endsWith("key$dStr") || id.endsWith("digit_$dStr") || id.endsWith("pin_$dStr")
+                if (matchText || matchDesc || matchId) { found = n; return }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        return found
+    }
+
+    fun hasPinDigit(digit: Char): Boolean = findPinDigitNode(rootInActiveWindow, digit) != null
+
+    fun clickPinDigit(digit: Char): Boolean {
+        val n = findPinDigitNode(rootInActiveWindow, digit) ?: return false
+        var x: AccessibilityNodeInfo? = n
+        while (x != null) { if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true; x = x.parent }
+        val r = Rect(); n.getBoundsInScreen(r)
+        return if (r.width() > 0 && r.height() > 0) tap(r.centerX().toFloat(), r.centerY().toFloat()) else false
+    }
+
+    fun clickEnterKey(): Boolean {
+        if (clickExact(listOf("Enter", "OK", "Done", "Unlock", "Confirm", "Submit", "Next", "Go", "enter", "ok", "done", "→", "✓", "✔"))) return true
+        val root = rootInActiveWindow ?: return false
+        var found: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || found != null) return
+            if (n.isVisibleToUser) {
+                val id = n.viewIdResourceName?.lowercase() ?: ""
+                if (id.endsWith("key_enter") || id.endsWith("enter_key") || id.endsWith("btn_enter") ||
+                    id.endsWith("ok_button") || id.endsWith("key_pos_ime_action") || id.endsWith("ime_enter") ||
+                    id.endsWith("password_confirm") || id.endsWith("done_button")) {
+                    found = n; return
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        val n = found ?: return false
+        var x: AccessibilityNodeInfo? = n
+        while (x != null) { if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true; x = x.parent }
+        val r = Rect(); n.getBoundsInScreen(r)
+        return if (r.width() > 0 && r.height() > 0) tap(r.centerX().toFloat(), r.centerY().toFloat()) else false
+    }
+
+    fun submitImeOnlyOnce(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (Build.VERSION.SDK_INT >= 30) {
+            val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root)
+            if (target != null) return target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        return false
+    }
+
+    fun submitImeOrEnter(): Boolean {
+        if (clickEnterKey()) return true
+        return submitImeOnlyOnce()
     }
 
     /** Screen ka poora dikhta text (lamba reply padhne ke liye, jaise Gemini ka jawab). */
